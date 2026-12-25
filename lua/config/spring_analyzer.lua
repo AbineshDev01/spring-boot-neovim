@@ -17,6 +17,9 @@ local function asset()
   local uname = vim.uv.os_uname()
   local os = ({ Linux = "linux", Darwin = "macos" })[uname.sysname]
   local arch = ({ x86_64 = "x86_64", aarch64 = "aarch64", arm64 = "aarch64" })[uname.machine]
+  if os == "macos" and arch == "aarch64" then
+    return nil -- not in the release
+  end
   return os and arch and ("spring-analyzer-%s-%s.gz"):format(os, arch)
 end
 

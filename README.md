@@ -13,7 +13,9 @@ and forked from [java-analyzer](https://github.com/l0ng-ai/java-analyzer).
 
 ## Requirements
 
-- Linux or macOS (on Windows, use WSL)
+- Linux or an Intel Mac (on Windows, use WSL). On Apple Silicon,
+  [build the server from source](https://github.com/AbineshDev01/spring-analyzer#install-the-server-alone) and
+  set `SPRING_ANALYZER` to its path; there is no download for it yet
 - [Neovim](https://github.com/neovim/neovim/releases) 0.13 or newer
 - A JDK (17 or newer for Spring Boot 3) and Maven (`mvn`, or the project's `mvnw`)
 - `git`, `curl`, `unzip`, a C compiler, [ripgrep](https://github.com/BurntSushi/ripgrep) and
