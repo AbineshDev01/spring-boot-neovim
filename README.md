@@ -1,0 +1,99 @@
+# spring-boot-neovim
+
+**A Neovim setup for Spring Boot that works like IntelliJ's:** run configurations, a run window, a test
+console, debugging, and completion and checks inside SpEL, pointcuts and queries.
+
+It is built on [LazyVim](https://www.lazyvim.org) and
+[spring-analyzer](https://github.com/AbineshDev01/spring-analyzer), a Java language server written in Rust
+and forked from [java-analyzer](https://github.com/l0ng-ai/java-analyzer).
+
+> [!IMPORTANT]
+> **The Spring Boot parts are fully vibe coded**: written by AI agents from prompts. They have automated
+> tests, but no human has reviewed them line by line.
+
+## Requirements
+
+- Linux or macOS (on Windows, use WSL)
+- [Neovim](https://github.com/neovim/neovim/releases) 0.13 or newer
+- A JDK (17 or newer for Spring Boot 3) and Maven (`mvn`, or the project's `mvnw`)
+- `git`, `curl`, `unzip`, a C compiler, [ripgrep](https://github.com/BurntSushi/ripgrep) and
+  [fd](https://github.com/sharkdp/fd)
+- A terminal with a [Nerd Font](https://www.nerdfonts.com)
+
+Only Maven projects can be run and tested; Gradle import is turned off.
+
+## Install
+
+**Try it next to your own configuration.** It keeps its own plugins and settings:
+
+```sh
+git clone https://github.com/AbineshDev01/spring-boot-neovim ~/.config/spring-boot-neovim
+NVIM_APPNAME=spring-boot-neovim nvim
+```
+
+**Or make it your configuration**, after moving the current one aside:
+
+```sh
+mv ~/.config/nvim ~/.config/nvim.bak
+mv ~/.local/share/nvim ~/.local/share/nvim.bak
+git clone https://github.com/AbineshDev01/spring-boot-neovim ~/.config/nvim
+nvim
+```
+
+The first start installs the plugins. The first Java file you open downloads the language server, once, and
+verifies its checksum.
+
+## First run
+
+1. If the project was never built on this machine, run `mvn test` in it once. That downloads its
+   dependencies, and the JUnit launcher the test console needs.
+2. Open a Java file of the project: `cd my-app && nvim src/main/java/.../MyApplication.java`.
+3. When `▶` appears next to `main`, press `<leader>jr` on that line. `<leader>` is the space bar.
+
+## Keys
+
+| Key or command | Does |
+| --- | --- |
+| `<leader>jr` / `<leader>jd` | run / debug the main class on this line |
+| `:SpringBootConfigs` | edit run configurations: profiles, VM options, arguments, environment, `.env` file |
+| `:SpringBootRun [name]` / `:SpringBootDebug [name]` | run / debug a configuration |
+| `:SpringBootConsole` | show the run window |
+| `<leader>tr` / `<leader>tt` / `<leader>tT` | run the nearest test / the file / all tests |
+| `<leader>td` | debug the nearest test |
+| `:SpringBootTestConsole` | show the test console |
+| `<leader>db` | toggle a breakpoint |
+| `:JdkList` / `:JdkSet 21` | list JDKs in `/usr/lib/jvm` / use one for this session |
+
+**Run window:** `r` rerun, `s` stop, `d` debug, `o` open in the browser, `f` filter, `a` send input,
+`<Tab>` next application, `<CR>` go to the stack frame, `q` hide.
+
+**Test console:** `r` rerun, `R` rerun failed, `D` compare expected and actual, `[` / `]` older / newer run,
+`t` sort by duration, `<CR>` go to the test or stack frame, `q` close.
+
+The [full guide](https://github.com/AbineshDev01/spring-analyzer/blob/main/docs/run-configurations.md) has
+the rest, with the known limitations. Everything else is standard
+[LazyVim](https://www.lazyvim.org/keymaps).
+
+Run configurations are stored in the project's `.java-analyzer/` folder, which ignores itself in git.
+
+## Customize
+
+- **Other languages:** `:LazyExtras`.
+- **Your own plugins:** add a file to `lua/plugins/`.
+- **Your own server build:** set `SPRING_ANALYZER=/path/to/spring-analyzer`.
+- **Update:** `git pull`, then `:Lazy restore` for the plugin versions this setup was tested with.
+
+## Troubleshooting
+
+- **No `▶` or completion in Java files:** `:checkhealth vim.lsp` shows whether `java_analyzer` runs, and
+  `:messages` whether its download failed. Restarting Neovim tries the download again.
+- **Something else:** `:checkhealth lazyvim` lists missing tools.
+
+## Tests
+
+`tests/spring_run/run.sh` runs all suites against real Spring Boot applications (Linux, needs their jars in
+`~/.m2`); `run.sh console` runs one.
+
+## License
+
+[Apache-2.0](LICENSE), like the LazyVim starter this began from.

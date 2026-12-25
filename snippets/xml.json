@@ -1,0 +1,82 @@
+{
+    "Maven dependency": {
+        "prefix": "dep",
+        "body": [
+            "<dependency>",
+            "\t<groupId>${1:groupId}</groupId>",
+            "\t<artifactId>${2:artifactId}</artifactId>",
+            "\t<version>${3:version}</version>",
+            "</dependency>"
+        ]
+    },
+    "Maven dependency (scoped)": {
+        "prefix": "depscope",
+        "body": [
+            "<dependency>",
+            "\t<groupId>${1:groupId}</groupId>",
+            "\t<artifactId>${2:artifactId}</artifactId>",
+            "\t<version>${3:version}</version>",
+            "\t<scope>${4|compile,provided,runtime,test,system,import|}</scope>",
+            "</dependency>"
+        ]
+    },
+    "Maven dependency exclusion": {
+        "prefix": "excl",
+        "body": [
+            "<exclusions>",
+            "\t<exclusion>",
+            "\t\t<groupId>${1:groupId}</groupId>",
+            "\t\t<artifactId>${2:artifactId}</artifactId>",
+            "\t</exclusion>",
+            "</exclusions>"
+        ]
+    },
+    "Maven plugin": {
+        "prefix": "plugin",
+        "body": [
+            "<plugin>",
+            "\t<groupId>${1:org.apache.maven.plugins}</groupId>",
+            "\t<artifactId>${2:artifactId}</artifactId>",
+            "\t<version>${3:version}</version>",
+            "\t<configuration>",
+            "\t\t$0",
+            "\t</configuration>",
+            "</plugin>"
+        ]
+    },
+    "Maven parent": {
+        "prefix": "parent",
+        "body": [
+            "<parent>",
+            "\t<groupId>${1:groupId}</groupId>",
+            "\t<artifactId>${2:artifactId}</artifactId>",
+            "\t<version>${3:version}</version>",
+            "\t<relativePath/>",
+            "</parent>"
+        ]
+    },
+    "Maven property": {
+        "prefix": "prop",
+        "body": "<${1:property.name}>${2:value}</${1:property.name}>"
+    },
+    "Maven profile": {
+        "prefix": "profile",
+        "body": [
+            "<profile>",
+            "\t<id>${1:profileId}</id>",
+            "\t<properties>",
+            "\t\t$0",
+            "\t</properties>",
+            "</profile>"
+        ]
+    },
+    "Maven repository": {
+        "prefix": "repo",
+        "body": [
+            "<repository>",
+            "\t<id>${1:id}</id>",
+            "\t<url>${2:https://}</url>",
+            "</repository>"
+        ]
+    }
+}
