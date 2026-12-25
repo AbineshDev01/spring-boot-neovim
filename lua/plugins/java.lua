@@ -8,7 +8,11 @@ return {
         -- Mason would otherwise auto-enable an already installed jdtls.
         jdtls = { enabled = false },
         java_analyzer = {
-          cmd = { server.path },
+          -- a function: Neovim skips a server whose executable is missing, and
+          -- root_dir below would never get to download it
+          cmd = function(dispatchers, config)
+            return vim.lsp.rpc.start({ server.path }, dispatchers, { cwd = config.cmd_cwd, env = config.cmd_env })
+          end,
           mason = false,
           filetypes = { "java", "yaml", "jproperties" },
           root_dir = function(bufnr, start)
