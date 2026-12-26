@@ -48,10 +48,10 @@ function M.working_directory(root, config)
 end
 
 -- The variables to add to Neovim's own environment.
-function M.env(root, config)
+function M.env(root, config, quiet)
   -- the output is a pipe, so Spring Boot would turn its colors off
   local env = { SPRING_OUTPUT_ANSI_ENABLED = vim.env.SPRING_OUTPUT_ANSI_ENABLED or "always" }
-  for key, value in pairs(store.env(root, config)) do
+  for key, value in pairs(store.env(root, config, quiet)) do
     env[key] = tostring(value)
   end
   if #(config.activeProfiles or {}) > 0 then

@@ -45,6 +45,25 @@ return {
       vim.api.nvim_create_user_command("SpringBootTestConsole", function()
         require("config.spring_run.test_console").open()
       end, { desc = "Show the test console (test tree and output)" })
+      vim.api.nvim_create_user_command("SpringConfig", function(opts)
+        require("config.spring_run.config_view").open(opts.args == "live")
+      end, {
+        nargs = "?",
+        complete = function()
+          return { "live" }
+        end,
+        desc = "Resolved Spring configuration (live: of the running application)",
+      })
+      vim.api.nvim_create_user_command("SpringProfiles", function()
+        require("config.spring_run.config_view").profiles()
+      end, { desc = "Profiles to show the Spring configuration with" })
+      local function map(key, command, desc)
+        vim.keymap.set("n", "<leader>j" .. key, "<cmd>" .. command .. "<cr>", { desc = desc })
+      end
+      map("e", "SpringConfig", "Spring configuration")
+      map("l", "SpringConfig live", "Spring configuration (running app)")
+      map("p", "SpringProfiles", "Spring profiles")
+      require("config.spring_run.environment").setup()
       require("config.spring_run.gutter").setup()
       require("config.spring_run.test_gutter").setup()
     end,

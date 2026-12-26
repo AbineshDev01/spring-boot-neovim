@@ -5,6 +5,7 @@
 -- process output with colors and clickable stack frames. Hiding the window
 -- does not stop anything; wiping a tab's buffer does.
 
+local environment = require("config.spring_run.environment")
 local header = require("config.spring_run.run_header")
 local output = require("config.spring_run.test_output")
 local process = require("config.spring_run.process")
@@ -120,6 +121,7 @@ function M.begin(root, config, on_ready)
     table.insert(entries, entry)
   end
   entry.config = config
+  environment.use_config(root, config.name)
   entry.token = entry.token + 1
   local token = entry.token
   M.show(entry)
@@ -422,6 +424,15 @@ function M.show(entry)
   vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(entry.buf), 0 })
   render_header()
   return true
+end
+
+--- The port the configuration `name` listens on; nil unless it is running.
+function M.port(root, name)
+  for _, entry in ipairs(entries) do
+    if entry.root == root and entry.config.name == name and entry.proc then
+      return entry.port
+    end
+  end
 end
 
 --- The dialog renamed a configuration: its tab goes with it.

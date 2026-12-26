@@ -218,6 +218,7 @@ local function save()
   local saved = stored.text == ui.text
   if saved then
     saved = store.save(ui.root, ui.configs)
+    require("config.spring_run.environment").sync(ui.root)
     stored = store.read(ui.root)
   else
     vim.notify("The run configurations were changed outside this dialog: reloaded, last change not applied", vim.log.levels.WARN)

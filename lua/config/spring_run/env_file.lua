@@ -115,10 +115,13 @@ function M.parse(text)
   return env, bad
 end
 
---- The variables of the file at `path`; whatever is wrong with it is a warning.
-function M.load(path)
+--- The variables of the file at `path`; whatever is wrong with it is a
+--- warning, unless `quiet`.
+function M.load(path, quiet)
   local text, err = M.read_text(path)
-  if not text then
+  if quiet then
+    return (M.parse(text or ""))
+  elseif not text then
     vim.notify(err or ("Env file not found: " .. path), vim.log.levels.WARN)
     return {}
   end

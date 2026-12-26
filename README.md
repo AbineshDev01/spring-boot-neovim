@@ -60,6 +60,10 @@ verifies its checksum.
 | `:SpringBootConfigs` | edit run configurations: profiles, VM options, arguments, environment, `.env` file |
 | `:SpringBootRun [name]` / `:SpringBootDebug [name]` | run / debug a configuration |
 | `:SpringBootConsole` | show the run window |
+| `K` on a key in `application*.yml`, `@Value` or an injected bean | the value that wins and what it hides; the bean that is injected and those left out |
+| `<leader>je` | the whole Spring configuration, resolved: search it, `<CR>` jumps to the source, `Alt-s` shows secrets, `Ctrl-e` changes profiles |
+| `<leader>jp` | look at the project with other profiles, or as a run configuration starts it |
+| `<leader>jl` | the configuration of the running application (see below) |
 | `<leader>tr` / `<leader>tt` / `<leader>tT` | run the nearest test / the file / all tests |
 | `<leader>td` | debug the nearest test |
 | `:SpringBootTestConsole` | show the test console |
@@ -77,6 +81,18 @@ the rest, with the known limitations. Everything else is standard
 [LazyVim](https://www.lazyvim.org/keymaps).
 
 Run configurations are stored in the project's `.java-analyzer/` folder, which ignores itself in git.
+
+### Configuration of the running application
+
+`<leader>jl` asks the application itself, through Spring Boot Actuator, and marks values that
+differ from your files. The project needs `spring-boot-starter-actuator`, and the run
+configuration these program arguments:
+
+```
+--management.endpoints.web.exposure.include=env --management.endpoint.env.show-values=always
+```
+
+Keep them in the run configuration, not in `application.yml`: they expose every value.
 
 ## Customize
 
