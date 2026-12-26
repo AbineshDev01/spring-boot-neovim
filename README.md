@@ -109,11 +109,11 @@ asks first.
 |---|---|
 | `<CR>` / `<leader>jA` | send this request / all of the file; the result appears next to each |
 | `]]` / `[[` | next / previous request |
-| `<leader>jH` | earlier responses |
+| `<leader>jH` | the last 50 responses of the project, also after a restart |
 | `<leader>jv` | pick the environment of `http-client.env.json` |
 | `<leader>jy` / `<leader>ji` | copy the request as `curl` / insert a copied `curl` command |
-| `<leader>jF` | forget tokens, passwords, cookies and earlier responses |
-| in the response | `H` headers, `r` send again, `s` save, `x` stop a stream, `q` close |
+| `<leader>jF` | forget tokens, passwords, cookies and the earlier responses of the project |
+| in the response | `H` headers, `r` send again, `s` save, `x` stop a stream, `i` write to a WebSocket, `q` close |
 
 Streams show while they arrive. Methods, your endpoints, headers and variables are completed. Scripts work
 as in IntelliJ and need [Node.js](https://nodejs.org); they cannot reach files or the network:
@@ -134,8 +134,54 @@ Content-Type: application/json
 >>! created.json
 ```
 
-Other options are `# @no-redirect`, `# @no-cookie-jar` and `# @connection-timeout`. OAuth 2, GraphQL,
-WebSocket, gRPC and script imports are not supported.
+Scripts can `import` other `.js` files and `await sleep(ms)`; imports in a `={% ... %}` block at the top
+are there for all scripts of the file. Other options are `# @no-redirect`, `# @no-cookie-jar`, `# @no-log`
+and `# @connection-timeout`.
+
+Other protocols, written as in IntelliJ:
+
+```http
+### GraphQL: errors are shown, ws:// addresses are for subscriptions
+GRAPHQL {{host}}/graphql
+
+query ($id: ID!) { book(id: $id) { title } }
+
+{ "id": 1 }
+
+### WebSocket (needs Node.js 22)
+WEBSOCKET ws://localhost:8080/chat
+
+first message
+=== wait-for-server
+second message
+
+### gRPC: without a method, the services of the server
+GRPC localhost:9090/shop.Orders/Get
+
+{ "id": 1 }
+```
+
+gRPC uses `grpcurl`, downloaded once after asking. Servers without reflection need their `.proto` files in
+`src/main/proto`.
+
+`Authorization: Bearer {{$auth.token("my-login")}}` gets a token by OAuth 2, and a new one when it expires.
+The settings are those of IntelliJ, in `http-client.env.json` (secrets belong in
+`http-client.private.env.json`, which should not be committed):
+
+```json
+{ "dev": { "Security": { "Auth": { "my-login": {
+  "Type": "OAuth2", "Grant Type": "Authorization Code", "PKCE": true, "Client ID": "app", "Scope": "openid",
+  "Auth URL": "https://login.example.com/authorize", "Token URL": "https://login.example.com/token",
+  "Redirect URL": "http://localhost:12345/callback"
+} } } } }
+```
+
+`Client Credentials`, `Password` and `Device Authorization` work too, `Implicit` does not. The login opens
+in your browser, so the redirect URL has to be allowed at the login server, on a port nothing else uses.
+
+Earlier responses are stored in `~/.local/state`, readable only for you. Answers to logins, cookies and
+the tokens and passwords in use are left out, but other private data in a response is not: `# @no-log`
+keeps one request out, `vim.g.http_history = false` all of them.
 
 Turn SQL logging on with `<leader>jo` and each response says how many statements the request ran,
 and which ones repeat (N+1).

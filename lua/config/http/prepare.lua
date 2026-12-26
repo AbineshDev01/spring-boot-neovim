@@ -1,0 +1,256 @@
+-- Turns a request of a file into what is sent: fills in variables, asks for
+-- unknown ones, gets OAuth tokens, and wraps GraphQL.
+
+local file = require("config.http.file")
+local oauth = require("config.http.oauth")
+local prompts = require("config.spring_run.prompts")
+local session = require("config.http.session")
+
+local M = {}
+
+-- The lines of a body as bytes. Lines `< path` stand for that file.
+local function body_of(lines, multipart, dir, get, missing)
+  local parts = {}
+  for _, line in ipairs(lines) do
+    local path = line:match("^<@?%s+(%S.*)$")
+    if path then
+      path = vim.trim(file.expand(path, get, missing))
+      path = vim.startswith(path, "/") and path or vim.fs.joinpath(dir, path)
+      local input = io.open(path, "rb")
+      if not input then
+        return nil, "Cannot read " .. path
+      end
+      table.insert(parts, input:read("*a"))
+      input:close()
+    else
+      table.insert(parts, (file.expand(line, get, missing)))
+    end
+  end
+  if #parts == 0 then
+    return ""
+  end
+  return table.concat(parts, multipart and "\r\n" or "\n") .. (multipart and "\r\n" or "")
+end
+
+-- The messages of a WebSocket request: { { wait = answers to wait for, text } }.
+local function messages_of(lines, dir, get, missing)
+  local messages, current, wait = {}, {}, 0
+  local function finish()
+    local text, problem = body_of(current, false, dir, get, missing)
+    if not text then
+      return problem
+    end
+    text = vim.trim(text)
+    if text ~= "" then
+      table.insert(messages, { wait = wait, text = text })
+      wait = 0
+    end
+    current = {}
+  end
+  for _, line in ipairs(lines) do
+    local separator = line:match("^===%s*(.-)%s*$")
+    separator = separator and vim.trim((separator:gsub("//.*$", "")))
+    if separator == "" or separator == "wait-for-server" then
+      local problem = finish()
+      if problem then
+        return nil, problem
+      end
+      wait = wait + (separator == "" and 0 or 1)
+    elseif not line:find("^//") then
+      table.insert(current, line)
+    end
+  end
+  local problem = finish()
+  if problem then
+    return nil, problem
+  end
+  return messages
+end
+
+--- The JSON for a GraphQL document, which JSON with its variables may follow.
+function M.graphql(text)
+  text = vim.trim(text)
+  local ok, whole = pcall(vim.json.decode, text)
+  if ok and type(whole) == "table" and whole.query then
+    return text
+  end
+  local query, variables = text, nil
+  local from = 1
+  while true do
+    local at = text:find("\n%s*{", from)
+    if not at then
+      break
+    end
+    local tail = text:sub(at + 1)
+    if pcall(vim.json.decode, tail) then
+      query, variables = vim.trim(text:sub(1, at)), vim.trim(tail)
+      break
+    end
+    from = at + 1
+  end
+  return ('{"query":%s%s}'):format(vim.json.encode(query), variables and ',"variables":' .. variables or "")
+end
+
+local function set_header(request, name, value)
+  request.headers = vim.tbl_filter(function(pair)
+    return pair[1]:lower() ~= name:lower()
+  end, request.headers)
+  table.insert(request.headers, { name, value })
+end
+
+local ask
+
+-- Gets a token with the settings Security.Auth.<id> of the environment.
+local function authorize(ctx, name, id)
+  local env = session.envs[ctx.dir]
+  if not env then
+    return nil, ('$auth.token("%s") needs an environment of http-client.env.json: pick one with <leader>jv'):format(id)
+  end
+  local raw = file.auth(ctx.dir, env, id)
+  if not raw then
+    return nil, ("The environment %s has no Security.Auth.%s"):format(env, id)
+  end
+  local config, typed = nil, {}
+  while true do
+    local missing = {}
+    local get = file.variables(ctx.lines, ctx.dir, env, vim.tbl_extend("force", session.asked, session.globals))
+    local function fill(value)
+      if type(value) == "table" then
+        return vim.tbl_map(fill, value)
+      end
+      return type(value) == "string" and file.expand(value, get, missing) or value
+    end
+    config = fill(raw)
+    if #missing == 0 then
+      break
+    elseif vim.iter(missing):any(function(one)
+      return vim.startswith(one, "$auth.")
+    end) then
+      return nil, ("Security.Auth.%s must not use $auth itself"):format(id)
+    end
+    vim.list_extend(typed, missing)
+    local ok, problem = ask(ctx, missing)
+    if not ok then
+      return nil, problem
+    end
+  end
+  local problem = oauth.acquire(ctx.dir, env, id, raw, config)
+  if not problem and not oauth.tokens(ctx.dir, env)[name] then
+    problem = "The login server sent no " .. (name:find("idToken") and "ID token; the scope openid may be missing" or "token")
+  end
+  if problem then
+    for _, one in ipairs(typed) do
+      session.asked[one] = nil -- may have been mistyped
+    end
+    return nil, ("OAuth %s: %s"):format(id, problem)
+  end
+  return true
+end
+
+-- Finds a value for each name. nil when cancelled, plus what is wrong.
+function ask(ctx, missing)
+  for _, name in ipairs(missing) do
+    local id = name:match("^%$auth%.%a+:(.*)$")
+    if id then
+      local ok, problem = authorize(ctx, name, id)
+      if not ok then
+        return nil, problem
+      end
+    else
+      local value
+      if session.is_secret(name) then
+        value = vim.fn.inputsecret(name .. ": ")
+        value = value ~= "" and value or nil
+      else
+        value = prompts.input({ prompt = name .. ": " })
+      end
+      if not value then
+        return nil
+      end
+      session.asked[name] = value
+    end
+  end
+  return true
+end
+
+-- Makes `request` ready for its protocol. Returns its body, or nil and why.
+local function finish(request, body)
+  local scheme = request.url:match("^(%a[%w+.-]*)://")
+  if request.method == "GRAPHQL" then
+    local payload = M.graphql(body)
+    request.graphql = true
+    request.reads = not ("\n" .. body):find("\n%s*mutation%f[%W]")
+    if scheme == "ws" or scheme == "wss" then
+      request.method = "WEBSOCKET"
+      set_header(request, "Sec-WebSocket-Protocol", "graphql-transport-ws")
+      return {
+        { wait = 0, text = '{"type":"connection_init"}' },
+        { wait = 1, text = ('{"id":"1","type":"subscribe","payload":%s}'):format(payload) },
+      }
+    end
+    request.method, body = "POST", payload
+    set_header(request, "Content-Type", "application/json")
+  end
+  if request.method == "GRPC" then
+    if scheme and scheme ~= "grpc" and scheme ~= "grpcs" then
+      return nil, "gRPC addresses look like localhost:9090/package.Service/Method, or grpcs://…"
+    end
+  elseif request.method == "WEBSOCKET" then
+    if scheme and scheme ~= "ws" and scheme ~= "wss" then
+      return nil, "WebSocket addresses start with ws:// or wss://"
+    end
+    request.url = (scheme and "" or "ws://") .. request.url
+  else
+    if scheme and scheme ~= "http" and scheme ~= "https" then
+      return nil, "Not supported: " .. request.url
+    end
+    request.url = (scheme and "" or "http://") .. request.url
+  end
+  return body
+end
+
+--- The request with everything filled in, and its body: bytes, or a list of
+--- messages for a WebSocket. nil when cancelled, plus a message when something
+--- is wrong. Runs in a coroutine.
+function M.expand(ctx, request, variables)
+  while true do
+    local missing = {}
+    local env = session.envs[ctx.dir]
+    local known = vim.tbl_extend("force", session.asked, session.globals, variables or {}, env and oauth.tokens(ctx.dir, env) or {})
+    local get = file.variables(ctx.lines, ctx.dir, env, known)
+    local expanded = vim.deepcopy(request)
+    expanded.url = file.expand(request.url, get, missing)
+    for _, pair in ipairs(expanded.headers) do
+      pair[2] = file.expand(pair[2], get, missing)
+      -- as in IntelliJ: "Basic user password" is encoded here
+      local user, password = pair[2]:match("^[Bb]asic%s+(%S+)%s+(.+)$")
+      if pair[1]:lower() == "authorization" and user and #missing == 0 then
+        pair[2] = "Basic " .. vim.base64.encode(user .. ":" .. password)
+      end
+      if pair[1]:lower() == "content-type" and pair[2]:lower():find("^multipart/") then
+        expanded.multipart = true
+      end
+    end
+    local body, problem
+    if request.method == "WEBSOCKET" then
+      body, problem = messages_of(request.body, ctx.dir, get, missing)
+    else
+      body, problem = body_of(request.body, expanded.multipart, ctx.dir, get, missing)
+    end
+    if not body then
+      return nil, problem
+    elseif #missing == 0 then
+      body, problem = finish(expanded, body)
+      if not body then
+        return nil, problem
+      end
+      return expanded, body
+    end
+    local ok, trouble = ask(ctx, missing)
+    if not ok then
+      return nil, trouble
+    end
+  end
+end
+
+return M

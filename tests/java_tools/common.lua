@@ -1,5 +1,6 @@
 -- What the probes of the Java tools share: checks and scripted prompts.
 local T = { root = assert(vim.env.PROBE_ROOT, "run through run.sh"), notes = {}, answers = {}, asked = {} }
+vim.g.http_history = false -- probes leave nothing behind
 local n, bad = 0, 0
 vim.o.columns, vim.o.lines = 180, 50
 

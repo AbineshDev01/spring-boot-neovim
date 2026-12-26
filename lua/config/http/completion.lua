@@ -3,7 +3,7 @@
 
 local M = {}
 
-local METHODS = { "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS" }
+local METHODS = { "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "GRAPHQL", "WEBSOCKET", "GRPC" }
 local TYPES = { "application/json", "application/x-www-form-urlencoded", "multipart/form-data; boundary=boundary", "text/plain", "application/xml", "text/event-stream" }
 local HEADERS = {
   ["Accept"] = TYPES,
@@ -21,7 +21,7 @@ local HEADERS = {
   ["X-Requested-With"] = { "XMLHttpRequest" },
 }
 local DYNAMIC = { "$uuid", "$timestamp", "$isoTimestamp", "$randomInt", "$random.integer(1, 100)", "$random.float(0, 1)", "$random.alphabetic(10)", "$random.alphanumeric(10)", "$random.hexadecimal(16)", "$random.email" }
-local OPTIONS = { "name ", "no-redirect", "no-cookie-jar", "timeout 30", "connection-timeout 5" }
+local OPTIONS = { "name ", "no-redirect", "no-log", "no-cookie-jar", "timeout 30", "connection-timeout 5" }
 local KIND = vim.lsp.protocol.CompletionItemKind
 
 local endpoints = {} -- [root] = { at, list }

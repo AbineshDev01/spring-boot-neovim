@@ -44,7 +44,7 @@ local function content()
     syntax = json and "json" or kind:find("html") and "html" or kind:find("xml") and "xml" or "text"
   end
   if shown.error and not shown.cancelled then
-    lines = vim.list_extend({ shown.error, "" }, lines)
+    lines = vim.list_extend(vim.list_extend(vim.split(shown.error, "\n"), { "" }), lines)
   end
   if shown.notes and #shown.notes > 0 then
     lines, syntax = vim.list_extend(vim.list_extend(vim.deepcopy(shown.notes), { "" }), lines), "text"
@@ -55,7 +55,7 @@ end
 local function winbar()
   local code = tonumber(shown.status) or 0
   local group = shown.error and "DiagnosticError"
-    or code >= 400 and "DiagnosticError"
+    or (shown.failed or code >= 400) and "DiagnosticError"
     or code >= 300 and "DiagnosticWarn"
     or code == 0 and "Comment"
     or "DiagnosticOk"
@@ -77,7 +77,7 @@ local function winbar()
     group,
     title:gsub("%%", "%%%%"),
     table.concat(info, ", "):gsub("%%", "%%%%"),
-    shown.arriving and "x cancel  " or "",
+    shown.arriving and (shown.send and "i write  x close  " or "x cancel  ") or "",
     shown.show_headers and "body" or "headers"
   )
 end
@@ -134,11 +134,23 @@ local function ensure_window()
       r = function()
         if shown.again then
           shown.again()
+        else
+          vim.notify("This response is from an earlier session: send the request from its file", vim.log.levels.INFO)
         end
       end,
       x = function()
         if shown.arriving and shown.cancel then
           shown.cancel()
+        end
+      end,
+      i = function()
+        if shown.arriving and shown.send then
+          local send = shown.send
+          vim.ui.input({ prompt = "Message: " }, function(text)
+            if text and text ~= "" then
+              send(text)
+            end
+          end)
         end
       end,
       s = save,

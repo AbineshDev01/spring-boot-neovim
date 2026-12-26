@@ -1,5 +1,6 @@
 -- Runs the scripts of .http files (`client.test`, `client.global.set`, …) with
--- Node. They get JSON and return JSON: no files, no processes, no modules.
+-- Node. They get JSON and return JSON: no files, no processes. The JavaScript
+-- files they import are read here, before they run.
 
 local file = require("config.http.file")
 
@@ -66,6 +67,19 @@ local API = [=[
     };
   }
   const console = { log: client.log, info: client.log, warn: client.log, error: client.log };
+  if (input.files) {
+    // as modules, see RUNNER: these can import and wait
+    Object.assign(globalThis, { client, request, response, jsonPath, console });
+    return {
+      timers(set, clear) {
+        globalThis.setTimeout = (fn, ms, ...args) => set(() => { fn(...args); }, Number(ms) || 0);
+        globalThis.clearTimeout = id => { clear(Number(id) || 0); };
+        globalThis.sleep = ms => new Promise(done => { set(() => { done(); }, Number(ms) || 0); });
+      },
+      failed(e) { if (e !== exit) out.error = String(e); },
+      result: () => JSON.stringify(out),
+    };
+  }
   for (const source of input.scripts) {
     try { new Function('client', 'request', 'response', 'jsonPath', 'console', source)(client, request, response, jsonPath, console); }
     catch (e) { if (e !== exit) { out.error = String(e); } break; }
@@ -79,9 +93,30 @@ let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => input += d).on('end', () => {
   const [api, data] = JSON.parse(input);
-  const context = Object.create(null);
+  const vm = require('node:vm');
+  const context = vm.createContext(Object.create(null));
   context.INPUT = JSON.stringify(data);
-  process.stdout.write(require('node:vm').runInNewContext(api, context, { timeout: 5000 }));
+  const answer = vm.runInContext(api, context, { timeout: 5000 });
+  const write = text => process.stdout.write(text, () => process.exit());
+  if (!data.files) return write(answer);
+  answer.timers((fn, ms) => +setTimeout(fn, ms), id => clearTimeout(id));
+  const modules = {};
+  const make = (id, source) => modules[id] ??= new vm.SourceTextModule(source, { context, identifier: id });
+  const link = (name, from) => {
+    const path = (data.links[from.identifier] || {})[name];
+    if (!path) throw new Error(`Cannot find ${name}: it must be a .js or .mjs file next to the one that imports it`);
+    return make(path, data.files[path]);
+  };
+  (async () => {
+    for (const [i, source] of data.scripts.entries()) {
+      try {
+        const script = make('script ' + (i + 1), source);
+        await script.link(link);
+        await script.evaluate({ timeout: 5000 });
+      } catch (e) { answer.failed(e); break; }
+    }
+    write(answer.result());
+  })();
 });
 ]]
 
@@ -117,11 +152,44 @@ function M.source(script, dir)
   return text
 end
 
+-- Whether a script needs to run as a module.
+local function is_module(source)
+  return source:find("%f[%w]import%s*[%w{*\"']") ~= nil
+    or source:find("%f[%w]await%f[%W]") ~= nil
+    or source:find("%f[%w]setTimeout%f[%W]") ~= nil
+end
+
+-- Reads the files `source` imports, and those they import. `files` gets
+-- [path] = source, `links` [importing module] = { [name] = path }.
+local function read_imports(id, source, dir, files, links)
+  links[id] = links[id] or vim.empty_dict()
+  local found = {}
+  for _, pattern in ipairs({ "%f[%w]from%s*[\"']([^\"'\n]+)[\"']", "%f[%w]import%s*[\"']([^\"'\n]+)[\"']" }) do
+    for name in source:gmatch(pattern) do
+      found[name] = true
+    end
+  end
+  for name in pairs(found) do
+    local base = vim.fs.normalize(vim.startswith(name, "/") and name or vim.fs.joinpath(dir, name))
+    for _, path in ipairs({ base, base .. ".js", base .. ".mjs", base .. "/index.js" }) do
+      local stat = path:find("%.m?js$") and vim.uv.fs_stat(path)
+      if stat and stat.type == "file" then
+        links[id][name] = path
+        if not files[path] then
+          files[path] = M.source({ path = path }, dir) or ""
+          read_imports(path, files[path], vim.fs.dirname(path), files, links)
+        end
+        break
+      end
+    end
+  end
+end
+
 local function object(values)
   return next(values) and values or vim.empty_dict()
 end
 
---- Runs `sources`. data: { globals, variables, environment, request, response }.
+--- Runs `sources`, which import relative to `data.dir`. data: { dir, globals, variables, environment, request, response }.
 --- `callback(result)`: { globals, cleared, variables, tests, logs, error }.
 function M.run(sources, data, callback)
   local empty = { globals = {}, cleared = {}, variables = {}, tests = {}, logs = {} }
@@ -144,13 +212,25 @@ function M.run(sources, data, callback)
     request = data.request,
     response = data.response,
   }
+  if vim.iter(sources):any(is_module) then
+    input.files, input.links = vim.empty_dict(), {}
+    for i, source in ipairs(sources) do
+      read_imports("script " .. i, source, data.dir, input.files, input.links)
+    end
+  end
   sandbox(function(switch)
-    local cmd = { "node", "--no-warnings" }
+    local cmd = { "node", "--no-warnings", "--experimental-vm-modules" }
     if switch ~= "" then
       table.insert(cmd, switch)
     end
     vim.list_extend(cmd, { "-e", RUNNER })
-    vim.system(cmd, { stdin = vim.json.encode({ API, input }), env = { NODE_OPTIONS = "" } }, vim.schedule_wrap(function(result)
+    vim.system(cmd, { 
+      stdin = vim.json.encode({ API, input }),
+      -- the environment may hold secrets
+      clear_env = true,
+      env = { PATH = vim.env.PATH, SystemRoot = vim.env.SystemRoot },
+      timeout = 60000,
+    }, vim.schedule_wrap(function(result)
       local ok, answer = pcall(vim.json.decode, result.stdout or "", { luanil = { object = true, array = true } })
       if not ok or type(answer) ~= "table" then
         empty.error = "The script failed: " .. ((result.stderr or ""):match("[^\n]*Error[^\n]*") or "no answer")

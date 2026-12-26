@@ -7,9 +7,12 @@ local M = {}
 local MAX_REDIRECTS = 10
 local cookies -- the file curl keeps them in; Neovim deletes it when it ends
 
+--- "host:port" of an address, with or without a scheme.
 local function authority(url)
   return url:match("^%a[%w+.-]*://([^/?#]*)") or url:match("^([^/?#]*)")
 end
+
+M.authority = authority
 
 function M.is_local(url)
   local host = authority(url):gsub("^.*@", ""):gsub(":%d+$", ""):lower()
@@ -31,6 +34,37 @@ function M.forget_cookies()
   if cookies then
     os.remove(cookies)
   end
+end
+
+--- The Cookie header for `url` from the kept cookies, or nil; curl adds them
+--- itself, this is for WebSockets.
+function M.cookies_for(url)
+  local input = cookies and io.open(cookies, "r")
+  if not input then
+    return nil
+  end
+  local host = authority(url):gsub("^.*@", ""):gsub(":%d+$", ""):lower()
+  local path = url:gsub("[?#].*$", ""):match("^%a+://[^/]*(/.*)$") or "/"
+  local found = {}
+  for line in input:lines() do
+    -- domain, subdomains too, path, only with TLS, end, name, value
+    local parts = vim.split(line:gsub("^#HttpOnly_", ""), "\t")
+    if #parts == 7 and not line:find("^# ") then
+      local domain = parts[1]:gsub("^%.", ""):lower()
+      local ends = tonumber(parts[5]) or 0
+      local under = parts[3] == "/" or path == parts[3] or vim.startswith(path, (parts[3]:gsub("/?$", "/")))
+      if
+        (host == domain or parts[2] == "TRUE" and vim.endswith(host, "." .. domain))
+        and under
+        and (parts[4] ~= "TRUE" or url:find("^wss://") or url:find("^https://"))
+        and (ends == 0 or ends > os.time())
+      then
+        table.insert(found, parts[6] .. "=" .. parts[7])
+      end
+    end
+  end
+  input:close()
+  return #found > 0 and table.concat(found, "; ") or nil
 end
 
 -- One option of a curl config file.

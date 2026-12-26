@@ -6,11 +6,31 @@ local M = {}
 -- {{name}}, {{$random.integer(1, 5)}}
 local VARIABLE = "{{%s*(%$?[%w_.-]+%(?[%d%s.,-]*%)?)%s*}}"
 local METHODS = { GET = true, POST = true, PUT = true, PATCH = true, DELETE = true, HEAD = true, OPTIONS = true, TRACE = true }
+for _, name in ipairs({ "GRAPHQL", "WEBSOCKET", "GRPC" }) do
+  METHODS[name] = true
+end
+
+-- Replaces every {{…}} that `value_of` knows. OAuth tokens, as in
+-- {{$auth.token("id")}}, are asked for as "$auth.token:id".
+local function replace(text, value_of)
+  return (text:gsub("{{[^{}]*}}", function(whole)
+    local kind, id = whole:match("^{{%s*%$auth%.(%a+)%(%s*[\"']([^\"']+)[\"']%s*%)%s*}}$")
+    local name = kind and "$auth." .. kind .. ":" .. id or whole:match("^" .. VARIABLE .. "$")
+    return name and value_of(name)
+  end))
+end
+
+-- "2 m" or "100 ms" in seconds, for curl.
+local function seconds(value)
+  local number, unit = value:match("^([%d.]+)%s*(%a*)$")
+  local factor = ({ ms = 0.001, s = 1, [""] = 1, m = 60 })[unit or ""]
+  return tonumber(number) and factor and ("%g"):format(tonumber(number) * factor) or nil
+end
 
 -- Reads a script at line `i`: `mark {% … %}`, over several lines, or
 -- `mark path.js`. Returns { text } or { path }, and the line after it.
 local function read_script(lines, i, last, mark)
-  local rest = lines[i]:match("^" .. mark .. "%s+(.*)$")
+  local rest = lines[i]:match("^" .. mark .. "%s*(.*)$")
   if not rest:find("^{%%") then
     return rest:find("%.m?js%s*$") and { path = vim.trim(rest) } or nil, i + 1
   end
@@ -49,15 +69,20 @@ function M.request_at(lines, at)
     if line:find("^%s*$") or line:find("^#") or line:find("^//") or line:find("^@") then
       local option, value = line:match("^[#/]+%s*@([%w-]+)%s*(.-)%s*$")
       if option == "name" then
-        request.name = value
+        request.name = value:gsub("^=%s*", "")
       elseif option then
         request.options[option] = value ~= "" and value or true
+        if option == "timeout" or option == "connection-timeout" then
+          request.options[option] = seconds(value)
+        end
       end
       i = i + 1
     elseif line:find("^<%s") then
       local script
       script, i = read_script(lines, i, last, "<")
       table.insert(request.before, script)
+    elseif line:find("^={%%") then
+      i = select(2, read_script(lines, i, last, "=")) -- see M.common
     else
       break
     end
@@ -115,6 +140,21 @@ function M.request_at(lines, at)
   return request
 end
 
+--- The code of the `={% … %}` blocks, which all scripts of a file share.
+function M.common(lines)
+  local parts, i = {}, 1
+  while i <= #lines do
+    if lines[i]:find("^={%%") then
+      local script
+      script, i = read_script(lines, i, #lines, "=")
+      table.insert(parts, script.text)
+    else
+      i = i + 1
+    end
+  end
+  return table.concat(parts, "\n")
+end
+
 --- All requests of a file, in order.
 function M.requests(lines)
   local found = {}
@@ -129,7 +169,7 @@ function M.requests(lines)
   return found
 end
 
--- The variables of the environment `name` in the files next to `dir` or above.
+-- Everything the environment `name` has in the files next to `dir` or above.
 local function environment(dir, name)
   local values = {}
   for _, file in ipairs({ "http-client.env.json", "http-client.private.env.json" }) do
@@ -139,11 +179,27 @@ local function environment(dir, name)
       if not ok or type(all) ~= "table" then
         vim.notify("Cannot parse " .. path, vim.log.levels.WARN)
       else
-        values = vim.tbl_extend("force", values, type(all[name]) == "table" and all[name] or {})
+        values = vim.tbl_deep_extend("force", values, type(all[name]) == "table" and all[name] or {})
       end
     end
   end
   return values
+end
+
+-- The authentication settings of an environment: [id] = settings.
+local function auths(dir, env)
+  local security = environment(dir, env).Security
+  local all = type(security) == "table" and security.Auth
+  return type(all) == "table" and all or {}
+end
+
+function M.auth(dir, env, id)
+  local settings = auths(dir, env)[id]
+  return type(settings) == "table" and settings or nil
+end
+
+function M.auth_ids(dir, env)
+  return env and vim.fn.sort(vim.tbl_keys(auths(dir, env))) or {}
 end
 
 --- The names of the environments of the files next to `dir` or above, sorted.
@@ -206,6 +262,7 @@ end
 --- The variables a file and its environment `env` define.
 function M.defined(lines, dir, env)
   local values = env and environment(dir, env) or {}
+  values.Security = nil -- see M.auth
   for _, line in ipairs(lines) do
     local name, value = line:match("^@([%w_.-]+)%s*=%s*(.-)%s*$")
     if name then
@@ -220,17 +277,16 @@ end
 function M.variables(lines, dir, env, asked)
   local values = M.defined(lines, dir, env)
   local function get(name, depth)
-    local value = asked[name]
-    if value == nil then
-      value = values[name]
-    end
-    if value == nil then
+    if asked[name] ~= nil then
+      return tostring(asked[name]) -- as it is: it may come from a server
+    elseif values[name] == nil then
       return dynamic(name)
     end
-    -- variables may use others
-    return depth > 5 and tostring(value) or (tostring(value):gsub(VARIABLE, function(inner)
+    -- variables of files may use others
+    local value = tostring(values[name])
+    return depth > 5 and value or replace(value, function(inner)
       return get(inner, depth + 1)
-    end))
+    end)
   end
   return function(name)
     return get(name, 0)
@@ -286,13 +342,13 @@ end
 
 --- Replaces the variables of `text`; unknown names are added to `missing`.
 function M.expand(text, get, missing)
-  return (text:gsub(VARIABLE, function(name)
+  return replace(text, function(name)
     local value = get(name)
     if value == nil and not vim.tbl_contains(missing, name) then
       table.insert(missing, name)
     end
     return value
-  end))
+  end)
 end
 
 return M

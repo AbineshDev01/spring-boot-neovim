@@ -1,51 +1,24 @@
 -- Sends the requests of .http files: one, or all of a file. The parts:
--- file.lua reads them, exec.lua sends, script.lua runs scripts, response.lua
--- shows the answer.
+-- file.lua reads them, prepare.lua fills them in, exec.lua, websocket.lua and
+-- grpc.lua send, script.lua runs scripts, response.lua shows the answer.
 
+local await = require("config.http.async").await
 local exec = require("config.http.exec")
 local file = require("config.http.file")
+local history = require("config.http.history")
 local marks = require("config.http.marks")
-local prompts = require("config.spring_run.prompts")
+local oauth = require("config.http.oauth")
+local prepare = require("config.http.prepare")
 local script = require("config.http.script")
+local session = require("config.http.session")
 local window = require("config.http.response")
 
 local M = {}
 
--- All of this is only kept until Neovim ends.
-local asked = {} -- [name] = value the user typed
-local globals = {} -- [name] = value a script or a login set
-local envs = {} -- [directory] = environment picked there
-local history = {} -- the newest first: { title, at, response }
 local cancel_current
 
-local HISTORY = 50
 local SAFE = { GET = true, HEAD = true, OPTIONS = true }
-local SECRET = { "token", "password", "secret", "key", "credential" }
-
-local function is_secret(name)
-  return vim.iter(SECRET):any(function(word)
-    return name:lower():find(word, 1, true) ~= nil
-  end)
-end
-
--- Waits in a coroutine for what `start(callback)` calls back with.
-local function await(start)
-  local co, early = coroutine.running(), nil
-  start(function(...)
-    if coroutine.status(co) == "running" then
-      early = { ... }
-    else
-      local ok, problem = coroutine.resume(co, ...)
-      if not ok then
-        error(debug.traceback(co, problem), 0) -- it would be lost otherwise
-      end
-    end
-  end)
-  if early then
-    return unpack(early)
-  end
-  return coroutine.yield()
-end
+local RUNNERS = { WEBSOCKET = "config.http.websocket", GRPC = "config.http.grpc" }
 
 local function context(buf)
   local name = vim.api.nvim_buf_get_name(buf)
@@ -57,103 +30,31 @@ local function context(buf)
   }
 end
 
--- -- Preparing -------------------------------------------------------------
-
--- The body as bytes. Lines `< path` stand for the content of that file.
-local function body_of(request, dir, get, missing)
-  local parts = {}
-  for _, line in ipairs(request.body) do
-    local path = line:match("^<@?%s+(%S.*)$")
-    if path then
-      path = vim.trim(file.expand(path, get, missing))
-      path = vim.startswith(path, "/") and path or vim.fs.joinpath(dir, path)
-      local input = io.open(path, "rb")
-      if not input then
-        return nil, "Cannot read " .. path
-      end
-      table.insert(parts, input:read("*a"))
-      input:close()
-    else
-      table.insert(parts, (file.expand(line, get, missing)))
-    end
-  end
-  if #parts == 0 then
-    return ""
-  end
-  return table.concat(parts, request.multipart and "\r\n" or "\n") .. (request.multipart and "\r\n" or "")
-end
-
--- The request with all variables filled in, and its body; asks for unknown
--- ones. nil when cancelled, plus a message when something is wrong.
-local function expand(ctx, request, variables)
-  while true do
-    local missing = {}
-    local known = vim.tbl_extend("force", asked, globals, variables or {})
-    local get = file.variables(ctx.lines, ctx.dir, envs[ctx.dir], known)
-    local expanded = vim.deepcopy(request)
-    expanded.url = file.expand(request.url, get, missing)
-    for _, pair in ipairs(expanded.headers) do
-      pair[2] = file.expand(pair[2], get, missing)
-      -- as in IntelliJ: "Basic user password" is encoded here
-      local user, password = pair[2]:match("^[Bb]asic%s+(%S+)%s+(.+)$")
-      if pair[1]:lower() == "authorization" and user and #missing == 0 then
-        pair[2] = "Basic " .. vim.base64.encode(user .. ":" .. password)
-      end
-      if pair[1]:lower() == "content-type" and pair[2]:lower():find("^multipart/") then
-        expanded.multipart = true
-      end
-    end
-    local body, problem = body_of(expanded, ctx.dir, get, missing)
-    if not body then
-      return nil, problem
-    elseif #missing == 0 then
-      if not expanded.url:find("^https?://") then
-        if expanded.url:find("^%a[%w+.-]*://") then
-          return nil, "Only http and https are supported: " .. expanded.url
-        end
-        expanded.url = "http://" .. expanded.url
-      end
-      return expanded, body
-    end
-    for _, name in ipairs(missing) do
-      local value
-      if is_secret(name) then
-        value = vim.fn.inputsecret(name .. ": ")
-        value = value ~= "" and value or nil
-      else
-        value = prompts.input({ prompt = name .. ": " })
-      end
-      if not value then
-        return nil
-      end
-      asked[name] = value
-    end
-  end
-end
-
 -- Runs scripts and keeps what they set; nil and a message when one is missing.
 local function run_scripts(ctx, scripts, request, body, response, variables)
-  local sources = {}
+  local sources, common = {}, file.common(ctx.lines)
+  common = common ~= "" and common .. "\n" or ""
   for _, one in ipairs(scripts) do
     local source, problem = script.source(one, ctx.dir)
     if not source then
       return nil, problem
     end
-    table.insert(sources, source)
+    table.insert(sources, common .. source)
   end
   local result = await(function(callback)
     script.run(sources, {
-      globals = globals,
+      dir = ctx.dir,
+      globals = session.globals,
       variables = variables,
-      environment = file.defined({}, ctx.dir, envs[ctx.dir]),
+      environment = file.defined({}, ctx.dir, session.envs[ctx.dir]),
       request = { method = request.method, url = request.url, headers = request.headers, body = body },
       response = response,
     }, callback)
   end)
   for _, name in ipairs(result.cleared) do
-    globals[name] = nil
+    session.globals[name] = nil
   end
-  globals = vim.tbl_extend("force", globals, result.globals)
+  session.globals = vim.tbl_extend("force", session.globals, result.globals)
   return result
 end
 
@@ -174,14 +75,28 @@ local function login_token(request, response)
   local ok, body = pcall(vim.json.decode, response.body, { luanil = { object = true, array = true } })
   local token = ok and tonumber(response.status) < 300 and file.login_token(request, body)
   if token then
-    globals.token = token
+    session.globals.token = token
     return "{{token}} is now the token of this response, until Neovim ends"
   end
+end
+
+-- What a GraphQL server complains about; it does so with status 200.
+local function graphql_errors(response)
+  local ok, body = pcall(vim.json.decode, response.body, { luanil = { object = true, array = true } })
+  local errors = ok and type(body) == "table" and type(body.errors) == "table" and body.errors or {}
+  return vim.tbl_map(function(one)
+    return "✘ GraphQL: " .. tostring(type(one) == "table" and one.message or one)
+  end, errors)
 end
 
 -- Tests, logs and hints for the top of the window. Returns whether all is well.
 local function finish(ctx, request, body, response, variables)
   local notes, passed, failed = {}, 0, 0
+  body = type(body) == "string" and body or ""
+  if request.graphql and not response.error then
+    notes = graphql_errors(response)
+    response.failed = #notes > 0
+  end
   if response.error then
     if response.code == 7 then
       vim.list_extend(notes, { "Nothing answers there. Is the application running (:SpringBootRun)?" })
@@ -202,7 +117,7 @@ local function finish(ctx, request, body, response, variables)
         table.insert(notes, "✘ " .. problem)
       end
     end
-    if #request.after == 0 or not globals.token then
+    if #request.after == 0 or not session.globals.token then
       notes[#notes + 1] = login_token(request, response)
     end
     if request.save then
@@ -211,7 +126,7 @@ local function finish(ctx, request, body, response, variables)
     if response.status == "401" then
       table.insert(
         notes,
-        (next(asked) or next(globals)) and "Not logged in. Wrong or expired? <leader>jF in the request forgets the token or password."
+        (next(session.asked) or next(session.globals) or oauth.any()) and "Not logged in. Wrong or expired? <leader>jF in the request forgets the token or password."
           or "Not logged in. Add a header: Authorization: Bearer {{token}} or Basic {{username}} {{password}}"
       )
     end
@@ -224,10 +139,34 @@ local function finish(ctx, request, body, response, variables)
   if passed + failed > 0 then
     return failed == 0 and not response.error
   end
-  return not response.error and tonumber(response.status) < 400
+  return not response.error and not response.failed and (request.method == "GRPC" or tonumber(response.status) < 400)
 end
 
 -- -- Sending ---------------------------------------------------------------
+
+-- Whether a response has a token or the like in it, which must not be saved.
+local function holds_token(request, response, before)
+  local ok, body = pcall(vim.json.decode, response.body, { luanil = { object = true, array = true } })
+  if ok and file.login_token(request, body) then
+    return true
+  end
+  return vim.iter(session.globals):any(function(name, value)
+    return session.is_secret(name) and before[name] ~= value
+  end)
+end
+
+-- The passwords and tokens in use; short ones would match by accident.
+local function secrets(ctx)
+  local found = {}
+  local env = session.envs[ctx.dir]
+  local known = vim.tbl_extend("force", session.asked, session.globals, env and oauth.tokens(ctx.dir, env) or {})
+  for name, value in pairs(known) do
+    if session.is_secret(name) and #tostring(value) >= 6 then
+      table.insert(found, tostring(value))
+    end
+  end
+  return found
+end
 
 -- Sends one request, in a coroutine. Returns "ok", "failed" or "cancelled".
 local function send(ctx, request, again)
@@ -241,15 +180,16 @@ local function send(ctx, request, again)
     end
     variables = result.variables
   end
-  local expanded, body = expand(ctx, request, variables)
+  local expanded, body = prepare.expand(ctx, request, variables)
   if not expanded then
     if body then
       vim.notify(body, vim.log.levels.WARN)
     end
     return "cancelled"
   end
-  local host = expanded.url:match("^%a+://([^/?#]*)")
-  if not SAFE[expanded.method] and not exec.is_local(expanded.url) and not ctx.confirmed[host] then
+  expanded.batch, expanded.dir = ctx.batch, ctx.dir
+  local host = exec.authority(expanded.url)
+  if not SAFE[expanded.method] and not expanded.reads and not exec.is_local(expanded.url) and not ctx.confirmed[host] then
     if vim.fn.confirm(("Send %s to %s?"):format(expanded.method, expanded.url), "&Send\n&Cancel", 2) ~= 1 then
       return "cancelled"
     end
@@ -259,7 +199,7 @@ local function send(ctx, request, again)
     cancel_current()
   end
   local mark = marks.result(ctx.buf, request.line)
-  mark("…", "Comment")
+  mark(expanded.method == "WEBSOCKET" and "open" or "…", "Comment")
   local around = { title = expanded.method .. " " .. expanded.url, again = again }
   local cancel
   local function show(response, arriving)
@@ -269,7 +209,8 @@ local function send(ctx, request, again)
   end
   local watch = require("config.http.sql").watch(expanded.url)
   local answer = await(function(callback)
-    cancel = exec.run(expanded, body, function(partial)
+    local runner = RUNNERS[expanded.method]
+    cancel = (runner and require(runner) or exec).run(expanded, body, function(partial)
       if cancel_current == cancel then
         show(partial, true)
       end
@@ -281,8 +222,8 @@ local function send(ctx, request, again)
   end)
   if cancel_current == cancel then
     cancel_current = nil
-  elseif answer.cancelled then
-    mark("cancelled", "Comment")
+  else
+    mark(answer.cancelled and "cancelled" or "closed", "Comment")
     return "cancelled" -- another request took its place
   end
   if answer.cancelled then
@@ -290,18 +231,22 @@ local function send(ctx, request, again)
     show(answer, false)
     return "cancelled"
   end
+  local before = vim.deepcopy(session.globals)
   local fine = finish(ctx, expanded, body, answer, variables)
   local status = answer.error and "failed" or window.status_text(answer)
   mark(("%s %s  %d ms%s"):format(fine and "✔" or "✘", status, answer.ms or 0, answer.summary and "  " .. answer.summary or ""), fine and "DiagnosticOk" or "DiagnosticError")
   show(answer, false)
-  table.insert(history, 1, { title = around.title, at = os.date("%H:%M:%S"), response = answer })
-  history[HISTORY + 1] = nil
+  local update = function() end
+  if not request.options["no-log"] then
+    update = history.add(ctx.dir, around.title, answer, holds_token(expanded, answer, before), secrets(ctx))
+  end
   -- the log lines of the request may come after its response
   vim.defer_fn(function()
     local notes, summary = watch()
     if summary then
       answer.summary = answer.summary and answer.summary .. ", " .. summary or summary
       vim.list_extend(answer.notes, notes)
+      update()
       if window.is_shown(answer) then
         window.show(answer)
       end
@@ -337,6 +282,7 @@ function M.send_all()
   local buf = vim.api.nvim_get_current_buf()
   coroutine.wrap(function()
     local ctx = context(buf)
+    ctx.batch = true
     local all = file.requests(ctx.lines)
     local failed = {}
     for i, request in ipairs(all) do
@@ -360,14 +306,17 @@ end
 
 --- Lets the user look at an earlier response.
 function M.history()
-  if #history == 0 then
-    vim.notify("Nothing was sent yet", vim.log.levels.INFO)
+  local name = vim.api.nvim_buf_get_name(0)
+  local entries = history.list(name ~= "" and vim.fs.dirname(name) or vim.uv.cwd())
+  if #entries == 0 then
+    vim.notify("Nothing was sent yet in this project", vim.log.levels.INFO)
     return
   end
-  vim.ui.select(history, {
+  local today = os.date("%Y-%m-%d")
+  vim.ui.select(entries, {
     prompt = "Sent requests",
     format_item = function(entry)
-      return ("%s  %-26s %s"):format(entry.at, entry.response.error and "failed" or window.status_text(entry.response), entry.title)
+      return ("%s  %-26s %s"):format(os.date(os.date("%Y-%m-%d", entry.at) == today and "%H:%M:%S" or "%d %b %H:%M", entry.at), entry.response.error and "failed" or window.status_text(entry.response), entry.title)
     end,
   }, function(entry)
     if entry then
@@ -386,7 +335,7 @@ function M.pick_environment()
   end
   vim.ui.select(names, { prompt = "Environment" }, function(name)
     if name then
-      envs[dir] = name
+      session.envs[dir] = name
       vim.notify("Requests of this directory use " .. name)
     end
   end)
@@ -396,19 +345,24 @@ end
 function M.variable_names(buf)
   local ctx = context(buf)
   local names = {}
-  for _, values in ipairs({ file.defined(ctx.lines, ctx.dir, envs[ctx.dir]), asked, globals }) do
+  for _, values in ipairs({ file.defined(ctx.lines, ctx.dir, session.envs[ctx.dir]), session.asked, session.globals }) do
     for name in pairs(values) do
       names[name] = true
     end
+  end
+  for _, id in ipairs(file.auth_ids(ctx.dir, session.envs[ctx.dir])) do
+    names[('$auth.token("%s")'):format(id)] = true
   end
   return vim.tbl_keys(names)
 end
 
 --- Forgets tokens, passwords, cookies and earlier responses.
 function M.forget()
-  asked, globals, history = {}, {}, {}
+  session.forget()
+  oauth.forget()
+  history.forget(context(0).dir)
   exec.forget_cookies()
-  vim.notify("Tokens, passwords, cookies and earlier responses are forgotten")
+  vim.notify("Tokens, passwords, cookies and the earlier responses of this project are forgotten")
 end
 
 --- Copies the request at the cursor as a curl command, variables filled in.
@@ -419,10 +373,14 @@ function M.copy_curl()
     local request, problem = file.request_at(ctx.lines, at)
     local body
     if request then
-      request, body = expand(ctx, request)
+      request, body = prepare.expand(ctx, request)
       problem = not request and body
     end
     if request then
+      if RUNNERS[request.method] then
+        vim.notify("curl cannot send this kind of request", vim.log.levels.WARN)
+        return
+      end
       vim.fn.setreg("+", require("config.http.curl").command(request, body))
       vim.notify("Copied as curl, with the real values of its variables")
     elseif problem then
