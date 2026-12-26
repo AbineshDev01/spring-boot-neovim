@@ -135,6 +135,37 @@ for _, server in ipairs(servers) do
     vim.api.nvim_feedkeys(" De", "xmt", false) vim.wait(100) T.idle()
     check(#T.lines("result") >= 1 and not T.winbar("result"):find("Error"), named("explain"), T.lines("result"))
 
+    -- mistakes are marked without running anything
+    local buf = vim.api.nvim_win_get_buf(T.sql_win)
+    local namespace = vim.api.nvim_get_namespaces()["database-check"]
+    local function marked(sql, count)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { sql })
+      vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })
+      vim.wait(500)
+      wait(function() return #vim.diagnostic.get(buf, { namespace = namespace }) == count end, 3000)
+      return vim.diagnostic.get(buf, { namespace = namespace })
+    end
+    for _, manual in ipairs({ false, true }) do
+      if manual then
+        T.press("tree", "t", server.name) wait(function() return c.manual end, 3000)
+        q("insert into " .. odd .. " (name) values ('kept')")
+        c.dirty = true
+      end
+      local mode = manual and " (in a transaction)" or ""
+      local found = marked("select id, nme from " .. odd, 1)
+      check(found[1] and found[1].col == 11 and found[1].end_col == 14, named("a wrong column is marked" .. mode), found)
+      found = marked("select * from " .. odd .. " whre id = 1 and", 1)
+      check(#found == 1, named("syntax" .. mode), found)
+      found = marked("insert into children (a, c) values (1, 2)", 1)
+      check(found[1] and found[1].message:find("c", 1, true), named("a wrong column of an insert" .. mode), found)
+      found = marked("select * from children where a = :a and b in (:b) limit :n; insert into children values (1, 1, 1); delete from children where a = ?", 0)
+      check(#found == 0 and #q("select * from children").rows == 0, named("nothing on good ones, and nothing runs" .. mode), found)
+    end
+    check(#q("select * from " .. odd).rows == 2, named("the open transaction is still there"))
+    T.press("tree", "U", server.name) wait(function() return not c.dirty end, 3000)
+    check(#q("select * from " .. odd).rows == 1, named("and can be rolled back"))
+    T.press("tree", "t", server.name) wait(function() return not c.manual end, 3000)
+
     -- read-only holds on the server too, whatever we take a statement for
     T.press("tree", "R", server.name) wait(function() return c.read_only end, 3000)
     local refused

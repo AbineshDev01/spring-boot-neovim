@@ -352,6 +352,9 @@ local function form_rows(source)
       edit = plain("envFile", "Env file", { completion = "file" }),
     },
   }
+  if source.url and not source.url:find("^jdbc:") and not source.raw.driver then
+    table.remove(rows, 6) -- a driver class is a JDBC thing
+  end
   return vim.list_extend(rows, variable_rows(source))
 end
 
