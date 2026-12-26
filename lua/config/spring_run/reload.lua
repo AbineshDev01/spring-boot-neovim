@@ -2,8 +2,6 @@
 -- new classes over. Under the debugger the JVM replaces them (method bodies
 -- only); otherwise Spring Boot DevTools restarts the application.
 
-local panel = require("config.spring_run.panel")
-
 local M = {}
 
 local enabled = true
@@ -96,7 +94,7 @@ function M.saved(path)
   if not enabled then
     return
   end
-  for _, entry in ipairs(panel.running()) do
+  for _, entry in ipairs(require("config.spring_run.panel").running()) do
     if vim.fs.relpath(entry.root, path) and not path:find("/src/test/", 1, true) then
       wanted(entry, function()
         reload(entry)

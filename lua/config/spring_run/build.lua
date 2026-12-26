@@ -121,7 +121,8 @@ function M.build_args(info, roots, output_dir)
   if #files == 0 then
     return nil
   end
-  local args = {}
+  -- Spring reads the names of parameters; its Maven parent sets this too
+  local args = { "-parameters" }
   if wants_proc_full(javac_exec(info)) then
     -- run annotation processors from the class path (Lombok & friends)
     table.insert(args, "-proc:full")

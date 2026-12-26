@@ -1,6 +1,12 @@
 -- Tools for Java and Spring: refactoring menu, gutter icons, endpoints and
 -- .http requests. The implementation lives in lua/config/java_refactor/,
 -- lua/config/http/ and lua/config/spring_gutter.lua.
+local function call(module, action, argument)
+  return function()
+    require("config." .. module)[action](argument)
+  end
+end
+
 return {
   {
     "neovim/nvim-lspconfig",
@@ -22,7 +28,7 @@ return {
   {
     -- not a plugin: a second `init` for nvim-lspconfig would replace the one in spring-boot-run.lua
     name = "java-tools",
-    dir = vim.fn.stdpath("config"),
+    dir = vim.fn.stdpath("config") .. "/lua", -- database.lua has the directory above: lazy.nvim wants one plugin each
     virtual = true,
     init = function()
       vim.api.nvim_create_user_command("JavaRefactor", function(opts)
@@ -42,6 +48,7 @@ return {
         desc = "Refactor what is at the cursor",
       })
       require("config.spring_gutter").setup()
+      require("config.spring_run.reload").setup()
       vim.filetype.add({ extension = { http = "http", rest = "http" } })
       vim.api.nvim_create_autocmd("FileType", {
         pattern = "http",
@@ -51,30 +58,25 @@ return {
       })
     end,
     keys = {
-      {
-        "<leader>ja",
-        function()
-          require("config.http.endpoints").list()
-        end,
-        desc = "API endpoints",
-      },
-      {
-        "<leader>jh",
-        function()
-          require("config.http.endpoints").open_request()
-        end,
-        desc = "HTTP request for this endpoint",
-        ft = "java",
-      },
+      { "<leader>ja", call("http.endpoints", "list"), desc = "API endpoints" },
+      { "<leader>jh", call("http.endpoints", "open_request"), desc = "HTTP request for this endpoint", ft = "java" },
       { "<leader>jf", "<cmd>JavaRefactor<cr>", desc = "Refactor this", ft = "java" },
-      {
-        "<leader>jg",
-        function()
-          require("config.spring_gutter").go()
-        end,
-        desc = "Go to linked bean, advice or listener",
-        ft = "java",
-      },
+      { "<leader>jg", call("spring_gutter", "go"), desc = "Go to linked bean, advice or listener", ft = "java" },
+      { "<leader>jt", call("java_test_file", "go"), desc = "Go to the test or back, or create it", ft = "java" },
+      { "<leader>jo", call("spring_run.actuator", "open"), desc = "Running application: health, log levels" },
+      { "<leader>jc", call("compose", "open"), desc = "Docker Compose services" },
+      { "<leader>js", call("pom", "add"), desc = "Add a Spring starter", ft = { "java", "xml" } },
+      { "<leader>jx", call("pom", "show_conflicts"), desc = "Version conflicts of libraries", ft = { "java", "xml" } },
+      { "<leader>jm", call("migration", "draft"), desc = "Draft a migration from the entities" },
+      { "<leader>tc", call("spring_run.coverage", "run"), desc = "Run File with Coverage", ft = "java" },
+      { "<leader>tA", call("spring_run.coverage", "run", true), desc = "Run All with Coverage", ft = "java" },
+      { "<leader>tC", call("spring_run.coverage", "report"), desc = "Coverage by File" },
+      { "<leader>tX", call("spring_run.coverage", "clear"), desc = "Hide Coverage" },
     },
+  },
+  {
+    "folke/which-key.nvim",
+    optional = true,
+    opts = { spec = { { "<leader>j", group = "java" } } },
   },
 }
