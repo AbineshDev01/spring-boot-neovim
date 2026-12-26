@@ -9,7 +9,7 @@ local M = {}
 local RUNNER = [[
 const say = (kind, text) => process.stdout.write(JSON.stringify([kind, text === undefined ? '' : String(text)]) + '\n');
 const lines = require('node:readline').createInterface({ input: process.stdin });
-let socket, queue = [], got = 0, options, timer, opened = false;
+let failed, socket, queue = [], got = 0, options, timer, opened = false;
 const quiet = () => {
   clearTimeout(timer);
   if (options.quiet && !queue.length) timer = setTimeout(() => socket.close(1000), options.quiet);
@@ -36,8 +36,16 @@ const start = () => {
     got++; next();
   };
   socket.onerror = e => { const c = e.error && (e.error.cause || e.error); const why = (c && (c.message || c.code)) || e.message;
-    say(opened ? 'note' : 'error', why || 'The server did not accept a WebSocket here. The path may be wrong, or it needs a login.'); };
-  socket.onclose = e => { say('close', e.code + (e.reason ? ' ' + e.reason : '')); setTimeout(() => process.exit(), 20); };
+    if (opened) return say('note', why || 'The connection failed');
+    // Node does not say whether anything listens there
+    const at = new URL(options.url), port = at.port || (at.protocol === 'wss:' ? 443 : 80);
+    failed = new Promise(done => {
+      const end = text => { say('error', text); done(); };
+      const socket = require('node:net').connect({ port, host: at.hostname.replace(/^\[|\]$/g, ''), timeout: 2000 });
+      socket.on('connect', () => { socket.destroy(); end(why || 'The server did not accept a WebSocket here. The path may be wrong, or it needs a login.'); });
+      socket.on('error', e => end(e.code || e.message)).on('timeout', () => { socket.destroy(); end('ETIMEDOUT'); });
+    }); };
+  socket.onclose = async e => { await failed; say('close', e.code + (e.reason ? ' ' + e.reason : '')); setTimeout(() => process.exit(), 20); };
 };
 lines.on('line', line => {
   const value = JSON.parse(line);

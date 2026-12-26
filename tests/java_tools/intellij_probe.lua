@@ -71,8 +71,8 @@ send("POST {{host}}/keep")
 check(response():find('"method": "POST"', 1, true) and response():find("hello"), "307 keeps method and body", response())
 send("GET {{host}}/loop") check(response():find("Too many redirects"), "a loop ends", response())
 send("GET {{host}}/away") check(response():find('"auth": null', 1, true), "another host does not get the token", response())
-vim.api.nvim_win_set_cursor(0, { 24, 0 }) T.keys("<CR>") T.settle(1800) done()
-check(response():find("timed out"), "@timeout", { response(), bar() })
+vim.api.nvim_win_set_cursor(0, { 24, 0 }) T.keys("<CR>") T.settle(2200)
+check(response():find("part2") and bar():find("receiving"), "@timeout lets a stream go on", { response(), bar() })
 send("HEAD {{host}}") check(bar():find("200 OK"), "HEAD", bar())
 
 -- scripts

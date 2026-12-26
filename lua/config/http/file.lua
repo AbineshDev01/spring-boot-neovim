@@ -5,10 +5,8 @@ local M = {}
 
 -- {{name}}, {{$random.integer(1, 5)}}
 local VARIABLE = "{{%s*(%$?[%w_.-]+%(?[%d%s.,-]*%)?)%s*}}"
-local METHODS = { GET = true, POST = true, PUT = true, PATCH = true, DELETE = true, HEAD = true, OPTIONS = true, TRACE = true }
-for _, name in ipairs({ "GRAPHQL", "WEBSOCKET", "GRPC" }) do
-  METHODS[name] = true
-end
+local RUN = "^run%s+(%S.*)$"
+local IMPORT = "^import%s+(%S.-)%s*$"
 
 -- Replaces every {{…}} that `value_of` knows. OAuth tokens, as in
 -- {{$auth.token("id")}}, are asked for as "$auth.token:id".
@@ -43,9 +41,24 @@ local function read_script(lines, i, last, mark)
   return { text = table.concat(text, "\n") }, i + 1
 end
 
+-- The `run` line at or above `at`; the lines i to last may hold several.
+local function run_at(lines, i, last, at, name)
+  local all, here = {}, nil
+  for line = i, last do
+    local run = lines[line]:match(RUN)
+    if run then
+      table.insert(all, { run = vim.trim(run), line = line, name = name ~= "" and name or "run " .. vim.trim(run) })
+      here = (line <= at or not here) and all[#all] or here
+    end
+  end
+  here.siblings = all
+  return here
+end
+
+--- A `run` line is { run = what, line, name, siblings = all of its block }.
 --- The request the line `at` belongs to: { name, method, url, headers =
 --- { { name, value } }, body = lines, options = { ["no-redirect"] = true, … },
---- before, after = scripts, save = { path, overwrite }, line, first, last }, or
+--- version = "2" or, without an upgrade, "2+", before, after = scripts, save = { path, overwrite }, line, first, last }, or
 --- nil and what is wrong.
 function M.request_at(lines, at)
   local first, last = 1, #lines
@@ -66,7 +79,7 @@ function M.request_at(lines, at)
   local i = first
   while i <= last do
     local line = lines[i]
-    if line:find("^%s*$") or line:find("^#") or line:find("^//") or line:find("^@") then
+    if line:find("^%s*$") or line:find("^#") or line:find("^//") or line:find("^@") or line:find(IMPORT) then
       local option, value = line:match("^[#/]+%s*@([%w-]+)%s*(.-)%s*$")
       if option == "name" then
         request.name = value:gsub("^=%s*", "")
@@ -89,13 +102,20 @@ function M.request_at(lines, at)
   end
   if i > last then
     return nil, "There is no request here"
+  elseif lines[i]:find(RUN) then
+    return run_at(lines, i, last, at, request.name)
   end
-  local method, url = lines[i]:match("^(%u+)%s+(%S.*)$")
-  if not METHODS[method or ""] then
-    method, url = "GET", vim.trim(lines[i])
-  end
+  -- others than the known ones, like PURGE, are sent as they are
+  local method, url = lines[i]:match("^(%u[%u%d_-]+)%s+(%S.*)$")
+  method, url = method or "GET", url or vim.trim(lines[i])
   request.method, request.line = method, i
-  url = vim.trim((url:gsub("%s+HTTP/[%d.]+%s*$", "")))
+  local version
+  url, version = url:gsub("%s+%(Prior Knowledge%)%s*$", "+"):match("^(.-)%s+HTTP/([%d.]+%+?)%s*$")
+  url = url or vim.trim(lines[i]:match("^%u[%u%d_-]+%s+(%S.*)$") or lines[i])
+  request.version = version
+  if method == "GET" and not lines[i]:find("^GET%s") and url:gsub("{{.-}}", ""):find("%s") then
+    return nil, ("Line %d is not a request: %s"):format(i, lines[i])
+  end
   i = i + 1
   -- a long url goes on in indented lines
   while i <= last and lines[i]:find("^%s+%S") do
@@ -155,13 +175,24 @@ function M.common(lines)
   return table.concat(parts, "\n")
 end
 
---- All requests of a file, in order.
+--- The files `import` lines name.
+function M.imports(lines)
+  local found = {}
+  for _, line in ipairs(lines) do
+    found[#found + 1] = line:match(IMPORT)
+  end
+  return found
+end
+
+--- All requests and `run` lines of a file, in order.
 function M.requests(lines)
   local found = {}
   for i, line in ipairs(lines) do
     if i == 1 or line:find("^###") then
       local request = M.request_at(lines, i)
-      if request then
+      if request and request.siblings then
+        vim.list_extend(found, request.siblings)
+      elseif request then
         table.insert(found, request)
       end
     end
@@ -169,9 +200,11 @@ function M.requests(lines)
   return found
 end
 
--- Everything the environment `name` has in the files next to `dir` or above.
+-- Everything the environment `name` has in the files next to `dir` or above;
+-- without a name only what `$shared` has for all of them.
 local function environment(dir, name)
-  local values = {}
+  local layers = {}
+  name = name or ""
   for _, file in ipairs({ "http-client.env.json", "http-client.private.env.json" }) do
     local path = vim.fs.find(file, { path = dir, upward = true })[1]
     if path then
@@ -179,11 +212,29 @@ local function environment(dir, name)
       if not ok or type(all) ~= "table" then
         vim.notify("Cannot parse " .. path, vim.log.levels.WARN)
       else
-        values = vim.tbl_deep_extend("force", values, type(all[name]) == "table" and all[name] or {})
+        for _, part in ipairs({ "$shared", name }) do
+          local own = type(all[part]) == "table" and all[part] or {}
+          -- paths of certificates are relative to this file
+          for key, value in pairs(type(own.SSLConfiguration) == "table" and own.SSLConfiguration or {}) do
+            local file_path = type(value) == "table" and value.path or value
+            if key:find("^clientCertificate") and type(file_path) == "string" and not vim.startswith(file_path, "/") then
+              own.SSLConfiguration[key] = vim.fs.joinpath(vim.fs.dirname(path), file_path)
+            elseif type(value) == "table" then
+              own.SSLConfiguration[key] = value.path
+            end
+          end
+          layers[part] = vim.tbl_deep_extend("force", layers[part] or {}, own)
+        end
       end
     end
   end
-  return values
+  return vim.tbl_deep_extend("force", layers["$shared"] or {}, layers[name] or {})
+end
+
+--- The certificate settings of an environment, or nil.
+function M.tls(dir, env)
+  local settings = environment(dir, env).SSLConfiguration
+  return type(settings) == "table" and settings or nil
 end
 
 -- The authentication settings of an environment: [id] = settings.
@@ -199,7 +250,7 @@ function M.auth(dir, env, id)
 end
 
 function M.auth_ids(dir, env)
-  return env and vim.fn.sort(vim.tbl_keys(auths(dir, env))) or {}
+  return vim.fn.sort(vim.tbl_keys(auths(dir, env)))
 end
 
 --- The names of the environments of the files next to `dir` or above, sorted.
@@ -209,7 +260,7 @@ function M.environments(dir)
     local path = vim.fs.find(file, { path = dir, upward = true })[1]
     local ok, all = pcall(vim.json.decode, path and table.concat(vim.fn.readfile(path), "\n") or "{}")
     for name in pairs(ok and type(all) == "table" and all or {}) do
-      names[name] = true
+      names[name] = name ~= "$shared" or nil
     end
   end
   return vim.fn.sort(vim.tbl_keys(names))
@@ -226,8 +277,18 @@ local function random_text(from, length)
   return table.concat(out)
 end
 
--- The value of one of IntelliJ's dynamic variables, or nil.
-local function dynamic(name)
+-- The value of one of IntelliJ's dynamic variables, or nil. `used` gets the
+-- values that come from the environment of the user.
+local function dynamic(name, dir, used)
+  local from_env = name:match("^%$env%.([%w_]+)$")
+  if from_env then
+    local value = vim.env[from_env]
+    used[from_env] = value
+    return value
+  elseif name == "$projectRoot" or name == "$historyFolder" then
+    local root = vim.fs.root(dir, ".git") or vim.fs.root(dir, { "pom.xml", "build.gradle", "build.gradle.kts" }) or dir
+    return name == "$projectRoot" and root or root .. "/.idea/httpRequests"
+  end
   math.randomseed(vim.uv.hrtime() % 2 ^ 31)
   local what, arguments = name:match("^%$random%.(%a+)%(?([^)]*)%)?$")
   local first, second = (arguments or ""):match("^%s*(-?[%d.]*)%s*,?%s*(-?[%d.]*)")
@@ -261,8 +322,8 @@ end
 
 --- The variables a file and its environment `env` define.
 function M.defined(lines, dir, env)
-  local values = env and environment(dir, env) or {}
-  values.Security = nil -- see M.auth
+  local values = environment(dir, env)
+  values.Security, values.SSLConfiguration = nil, nil -- see M.auth, M.tls
   for _, line in ipairs(lines) do
     local name, value = line:match("^@([%w_.-]+)%s*=%s*(.-)%s*$")
     if name then
@@ -274,13 +335,14 @@ end
 
 --- What {{name}} stands for in a file: a function returning nil for unknown
 --- names. `asked` holds values the user typed or a script set; they win.
-function M.variables(lines, dir, env, asked)
+--- `used`, if given, gets the values of {{$env.NAME}}.
+function M.variables(lines, dir, env, asked, used)
   local values = M.defined(lines, dir, env)
   local function get(name, depth)
     if asked[name] ~= nil then
       return tostring(asked[name]) -- as it is: it may come from a server
     elseif values[name] == nil then
-      return dynamic(name)
+      return dynamic(name, dir, used or {})
     end
     -- variables of files may use others
     local value = tostring(values[name])

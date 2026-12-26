@@ -10,6 +10,14 @@ local M = {}
 local API = [=[
 (function () {
   const input = JSON.parse(INPUT);
+  // text in, text out: an object from outside would open the sandbox
+  const bridge = BRIDGE;
+  delete globalThis.BRIDGE;
+  const ask = (name, ...args) => {
+    const [ok, value] = JSON.parse(bridge(name, JSON.stringify(args)));
+    if (!ok) throw new Error(value);
+    return value;
+  };
   const out = { globals: {}, cleared: [], variables: {}, tests: [], logs: [] };
   const text = v => typeof v === 'string' ? v : v instanceof Error ? String(v) : JSON.stringify(v);
   const globals = Object.assign({}, input.globals);
@@ -21,6 +29,68 @@ local API = [=[
     clearAll: () => { for (const n of Object.keys(from)) { delete from[n]; delete changed[n]; out.cleared.push(n); } },
   });
   const exit = { exit: true };
+  const recode = (text, from, to) => ask('recode', String(text), from, to);
+  const hasher = (algorithm, key) => {
+    const parts = [];
+    const add = encoding => text => { parts.push(recode(text, encoding, 'base64')); return self; };
+    const self = {
+      updateWithText: add('utf8'), updateWithHex: add('hex'), updateWithBase64: add('base64'),
+      digest: () => {
+        const sum = ask('hash', algorithm, key, parts);
+        return { toHex: () => recode(sum, 'base64', 'hex'), toBase64: url => url ? recode(sum, 'base64', 'base64url') : sum };
+      },
+    };
+    return self;
+  };
+  const crypto = { hmac: {}, randomUUID: () => ask('uuid') };
+  for (const name of ['md5', 'sha1', 'sha256', 'sha384', 'sha512']) {
+    crypto[name] = () => hasher(name, null);
+    crypto.hmac[name] = () => ({
+      withTextSecret: s => hasher(name, recode(s, 'utf8', 'base64')),
+      withHexSecret: s => hasher(name, recode(s, 'hex', 'base64')),
+      withBase64Secret: s => hasher(name, String(s)),
+    });
+  }
+  class URLSearchParams {
+    #list = []; #changed;
+    constructor(from = '', changed) {
+      if (typeof from === 'string') {
+        const plain = s => decodeURIComponent(s.replace(/\+/g, ' '));
+        for (const part of from.replace(/^\?/, '').split('&')) if (part) { const at = (part + '=').indexOf('='); this.#list.push([plain(part.slice(0, at)), plain(part.slice(at + 1))]); }
+      } else for (const [n, v] of from[Symbol.iterator] ? from : Object.entries(from)) this.#list.push([String(n), String(v)]);
+      this.#changed = changed || (() => {});
+    }
+    get(n) { const p = this.#list.find(p => p[0] === n); return p ? p[1] : null; }
+    getAll(n) { return this.#list.filter(p => p[0] === n).map(p => p[1]); }
+    has(n) { return this.#list.some(p => p[0] === n); }
+    append(n, v) { this.#list.push([String(n), String(v)]); this.#changed(); }
+    delete(n) { this.#list = this.#list.filter(p => p[0] !== n); this.#changed(); }
+    set(n, v) {
+      const at = this.#list.findIndex(p => p[0] === n);
+      if (at < 0) return this.append(n, v);
+      this.#list = this.#list.filter((p, i) => p[0] !== n || i === at); this.#list[at] = [n, String(v)]; this.#changed();
+    }
+    forEach(fn) { for (const [n, v] of this.#list) fn(v, n, this); }
+    keys() { return this.#list.map(p => p[0]).values(); }
+    values() { return this.#list.map(p => p[1]).values(); }
+    entries() { return this.#list.map(p => [...p]).values(); }
+    [Symbol.iterator]() { return this.entries(); }
+    toString() { return this.#list.map(p => p.map(s => encodeURIComponent(s).replace(/%20/g, '+')).join('=')).join('&'); }
+  }
+  class URL {
+    #parts; #params;
+    constructor(href, base) { this.#take(ask('url', String(href), base === undefined ? null : String(base))); }
+    #take(parts) { this.#parts = parts; this.#params = new URLSearchParams(parts.search, () => { this.#parts = ask('url', this.href, null, 'search', this.#params.toString()); }); }
+    _get(name) { return this.#parts[name]; }
+    _set(name, value) { this.#take(ask('url', this.href, null, name, String(value))); }
+    get searchParams() { return this.#params; }
+    toString() { return this.href; }
+    toJSON() { return this.href; }
+  }
+  for (const name of ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'])
+    Object.defineProperty(URL.prototype, name, { get() { return this._get(name); }, set(v) { if (name !== 'origin') this._set(name, v); } });
+  const allHeaders = Object.assign({}, input.headers);
+  out.headers = allHeaders;
   const client = {
     global: store(globals, out.globals),
     test(name, fn) {
@@ -56,6 +126,13 @@ local API = [=[
     variables: store(variables, out.variables),
     environment: { get: n => n in input.environment ? input.environment[n] : null },
   };
+  client.global.headers = {
+    set: (n, v) => { allHeaders[n] = String(v); },
+    clear: n => { delete allHeaders[n]; },
+    clearAll: () => { for (const n of Object.keys(allHeaders)) delete allHeaders[n]; },
+  };
+  client.variables = { global: client.global, request: request.variables, environment: request.environment, file: store(Object.assign({}, input.file), {}) };
+  request.iteration = () => 0;
   let response;
   if (input.response) {
     const type = headers(input.response.headers).valueOf('content-type') || '';
@@ -67,9 +144,15 @@ local API = [=[
     };
   }
   const console = { log: client.log, info: client.log, warn: client.log, error: client.log };
+  Object.assign(globalThis, {
+    client, request, response, jsonPath, console, crypto, URL, URLSearchParams,
+    btoa: text => recode(text, 'latin1', 'base64'),
+    atob: text => recode(text, 'base64', 'latin1'),
+    structuredClone: value => JSON.parse(JSON.stringify(value)),
+  });
+  globalThis.window = globalThis;
   if (input.files) {
     // as modules, see RUNNER: these can import and wait
-    Object.assign(globalThis, { client, request, response, jsonPath, console });
     return {
       timers(set, clear) {
         globalThis.setTimeout = (fn, ms, ...args) => set(() => { fn(...args); }, Number(ms) || 0);
@@ -81,14 +164,14 @@ local API = [=[
     };
   }
   for (const source of input.scripts) {
-    try { new Function('client', 'request', 'response', 'jsonPath', 'console', source)(client, request, response, jsonPath, console); }
+    try { new Function(source)(); }
     catch (e) { if (e !== exit) { out.error = String(e); } break; }
   }
   return JSON.stringify(out);
 })()
 ]=]
 
-local RUNNER = [[
+local RUNNER = [=[
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => input += d).on('end', () => {
@@ -96,6 +179,26 @@ process.stdin.on('data', d => input += d).on('end', () => {
   const vm = require('node:vm');
   const context = vm.createContext(Object.create(null));
   context.INPUT = JSON.stringify(data);
+  const crypto = require('node:crypto');
+  const PARTS = ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
+  const helpers = {
+    recode: (text, from, to) => Buffer.from(text, from).toString(to),
+    uuid: () => crypto.randomUUID(),
+    hash: (algorithm, key, parts) => {
+      const sum = key === null ? crypto.createHash(algorithm) : crypto.createHmac(algorithm, Buffer.from(key, 'base64'));
+      for (const part of parts) sum.update(Buffer.from(part, 'base64'));
+      return sum.digest('base64');
+    },
+    url: (href, base, name, value) => {
+      const url = base === null ? new URL(href) : new URL(href, base);
+      if (PARTS.includes(name)) url[name] = value;
+      return Object.fromEntries(PARTS.map(p => [p, url[p]]));
+    },
+  };
+  context.BRIDGE = (name, args) => {
+    try { return JSON.stringify([true, helpers[name](...JSON.parse(args))]); }
+    catch (e) { return JSON.stringify([false, String(e && e.message || e)]); }
+  };
   const answer = vm.runInContext(api, context, { timeout: 5000 });
   const write = text => process.stdout.write(text, () => process.exit());
   if (!data.files) return write(answer);
@@ -118,7 +221,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
     write(answer.result());
   })();
 });
-]]
+]=]
 
 local flag -- node's switch for its sandbox, "" when it has none
 
@@ -209,6 +312,8 @@ function M.run(sources, data, callback)
     globals = object(data.globals),
     variables = object(data.variables or {}),
     environment = object(data.environment or {}),
+    file = object(data.file or {}),
+    headers = object(data.headers or {}),
     request = data.request,
     response = data.response,
   }

@@ -110,12 +110,15 @@ asks first.
 | `<CR>` / `<leader>jA` | send this request / all of the file; the result appears next to each |
 | `]]` / `[[` | next / previous request |
 | `<leader>jH` | the last 50 responses of the project, also after a restart |
-| `<leader>jv` | pick the environment of `http-client.env.json` |
+| `<leader>jv` | pick the environment of `http-client.env.json`; it is remembered |
+| `gd` | go to the controller method that answers this request |
+| `<leader>jT` | log in anew for an OAuth token (see below) |
 | `<leader>jy` / `<leader>ji` | copy the request as `curl` / insert a copied `curl` command |
 | `<leader>jF` | forget tokens, passwords, cookies and the earlier responses of the project |
 | in the response | `H` headers, `r` send again, `s` save, `x` stop a stream, `i` write to a WebSocket, `q` close |
 
-Streams show while they arrive. Methods, your endpoints, headers and variables are completed. Scripts work
+Streams show while they arrive. A request to your application that no controller method answers gets a
+hint. Uploads ask for the file when `<leader>jh` writes them. Methods, your endpoints, headers and variables are completed. Scripts work
 as in IntelliJ and need [Node.js](https://nodejs.org); they cannot reach files or the network:
 
 ```http
@@ -137,6 +140,23 @@ Content-Type: application/json
 Scripts can `import` other `.js` files and `await sleep(ms)`; imports in a `={% ... %}` block at the top
 are there for all scripts of the file. Other options are `# @no-redirect`, `# @no-cookie-jar`, `# @no-log`
 and `# @connection-timeout`.
+
+`# @timeout 10` ends a request after ten seconds without new data, so streams may take longer. `HTTP/2`
+after the address chooses the version.
+
+Requests of other files:
+
+```http
+import ./login.http
+
+run #Log in
+run ./orders.http (@host=http://localhost:8081, @user=ann)
+```
+
+`{{$projectRoot}}`, `{{$env.NAME}}` and the `$shared` part of `http-client.env.json` work as in IntelliJ,
+and so do client certificates (`SSLConfiguration`). Sending one of your environment variables to a remote
+server asks first. Scripts have `crypto`, `btoa`, `URL`, `client.global.headers` and `client.variables`, but
+no `$env` and no `$random`. A list in a variable does not send one request for each of its items.
 
 Other protocols, written as in IntelliJ:
 

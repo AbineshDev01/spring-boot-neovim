@@ -109,9 +109,12 @@ function M.run(request, body, on_part, on_done)
       table.insert(cmd, "-plaintext")
     elseif exec.is_local(request.url) then
       table.insert(cmd, "-insecure") -- development certificates are self-signed
+    elseif request.tls and request.tls.verifyHostCertificate == false then
+      table.insert(cmd, "-insecure")
     end
-    if request.options.timeout then
-      vim.list_extend(cmd, { "-max-time", request.options.timeout })
+    local tls = request.tls or {}
+    if tls.clientCertificate and tls.clientCertificateKey then
+      vim.list_extend(cmd, { "-cert", tls.clientCertificate, "-key", tls.clientCertificateKey })
     end
     -- it goes on trying that long, also when nothing listens there
     local patience = request.options["connection-timeout"] or exec.is_local(request.url) and "3" or "10"
@@ -133,7 +136,8 @@ function M.run(request, body, on_part, on_done)
       vim.list_extend(cmd, { address, "list" })
     end
     started = vim.uv.hrtime()
-    local parts, scheduled, over = {}, false, false
+    local parts, scheduled, over, quiet = {}, false, false, false
+    local guard
     local function update()
       response.body = table.concat(parts)
       response.ms = (vim.uv.hrtime() - started) / 1e6
@@ -143,6 +147,9 @@ function M.run(request, body, on_part, on_done)
       env = env,
       stdout = function(_, data)
         if data then
+          if guard then
+            guard.touch()
+          end
           table.insert(parts, data)
           if not scheduled then
             scheduled = true
@@ -158,11 +165,14 @@ function M.run(request, body, on_part, on_done)
       end,
     }, vim.schedule_wrap(function(result)
       over = true
+      guard.stop()
       update()
       local problem = vim.trim(result.stderr or "")
       if cancelled then
         response.cancelled = true
         return fail("Cancelled")
+      elseif quiet then
+        return fail(("Nothing arrived for %s s (# @timeout)"):format(request.options.timeout))
       elseif #extra == 0 and problem:find("reflection API", 1, true) then
         local files = protos(request.dir)
         if #files > 0 then
@@ -186,6 +196,10 @@ function M.run(request, body, on_part, on_done)
       end
       on_done(response)
     end))
+    guard = require("config.http.async").watchdog(request.options.timeout, function()
+      quiet = true
+      running:kill("sigterm")
+    end)
   end
 
   ensure(function(program, problem)

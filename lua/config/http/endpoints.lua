@@ -44,6 +44,54 @@ local function pairs_of(parameters)
   end, parameters), "&")
 end
 
+local TYPES = {
+  txt = "text/plain", md = "text/markdown", csv = "text/csv", json = "application/json", xml = "application/xml",
+  html = "text/html", pdf = "application/pdf", zip = "application/zip", png = "image/png", jpg = "image/jpeg",
+  jpeg = "image/jpeg", gif = "image/gif", webp = "image/webp", svg = "image/svg+xml", mp4 = "video/mp4", mp3 = "audio/mpeg",
+  docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+-- Asks for the files of an upload; without an answer a placeholder stays.
+local function with_files(endpoint, callback)
+  local parts = vim.tbl_filter(function(parameter)
+    return parameter["in"] == "part"
+  end, endpoint.parameters or {})
+  local function next_one()
+    local parameter = table.remove(parts, 1)
+    if not parameter then
+      return callback()
+    end
+    vim.ui.input({ prompt = ("File for %s (empty: later): "):format(parameter.name), completion = "file" }, function(path)
+      parameter.file = path and path ~= "" and vim.fs.abspath(vim.fs.normalize(path)) or nil
+      next_one()
+    end)
+  end
+  next_one()
+end
+
+local cache = {} -- [root] = { at, list }
+
+--- `callback(endpoints, root)` with those of the project of `buf`; none when
+--- the language server does not run. Asked for at most every ten seconds.
+function M.all(buf, callback)
+  local root = lsp.project_root(buf)
+  local cached = cache[root]
+  if cached and vim.uv.now() - cached.at < 10000 then
+    return callback(cached.list, root)
+  end
+  local client = lsp.client(root)
+  if not client then
+    return callback({}, root)
+  end
+  client:request("java-analyzer/springEndpoints", {}, function(err, result)
+    local list = not err and result and result.endpoints or {}
+    -- none may just mean that the project is still being read
+    cache[root] = #list > 0 and { at = vim.uv.now(), list = list } or nil
+    callback(list, root)
+  end)
+end
+
 --- The lines of a request for `endpoint`; `chains` are the security rules.
 function M.request(endpoint, chains)
   local by_place = { path = {}, query = {}, optional = {}, header = {}, cookie = {}, form = {}, part = {} }
@@ -81,8 +129,11 @@ function M.request(endpoint, chains)
     for _, parameter in ipairs(vim.list_extend(by_place.part, by_place.form)) do
       table.insert(lines, "--boundary")
       if parameter["in"] == "part" then
-        table.insert(lines, ('Content-Disposition: form-data; name="%s"; filename="file.txt"'):format(parameter.name))
-        vim.list_extend(lines, { "", "< ./file.txt" })
+        local path = parameter.file or "./file.txt"
+        local kind = path:match("%.(%w+)$")
+        table.insert(lines, ('Content-Disposition: form-data; name="%s"; filename="%s"'):format(parameter.name, (vim.fs.basename(path):gsub('"', "%%22"))))
+        table.insert(lines, "Content-Type: " .. (TYPES[(kind or ""):lower()] or "application/octet-stream"))
+        vim.list_extend(lines, { "", "< " .. path })
       else
         table.insert(lines, ('Content-Disposition: form-data; name="%s"'):format(parameter.name))
         vim.list_extend(lines, { "", tostring(parameter.example) })
@@ -100,7 +151,7 @@ function M.request(endpoint, chains)
 end
 
 -- "http://localhost:8080", of the running application or as configured.
-local function host(root, uri, callback)
+function M.host(root, uri, callback)
   for _, entry in ipairs(panel.running()) do
     if entry.root == root and entry.url then
       return callback((entry.url:match("^%a+://[^/]+")))
@@ -134,7 +185,14 @@ local function open_request(root, endpoint)
         at = i
       end
     end
-    if not at then
+    local function show()
+      vim.api.nvim_win_set_cursor(0, { at + 1, 0 })
+      vim.notify("<CR> sends this request")
+    end
+    if at then
+      return show()
+    end
+    with_files(endpoint, function()
       local new = M.request(endpoint, chains)
       if #lines == 1 and lines[1] == "" then
         lines = { "@host = " .. address }
@@ -145,12 +203,11 @@ local function open_request(root, endpoint)
       end
       at = #lines + 2
       vim.api.nvim_buf_set_lines(0, #lines, -1, false, vim.list_extend({ "" }, new))
-    end
-    vim.api.nvim_win_set_cursor(0, { at + 1, 0 })
-    vim.notify("<CR> sends this request")
+      show()
+    end)
   end
   require("config.http.security").read(root, function(chains)
-    host(root, endpoint.location.uri, function(address)
+    M.host(root, endpoint.location.uri, function(address)
       open(address, chains)
     end)
   end)

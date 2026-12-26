@@ -12,7 +12,7 @@ local pending -- ends the login that waits for the browser
 local LOGIN_MINUTES = 5
 
 local function key_of(dir, env, id)
-  return table.concat({ dir, env, id }, "\0")
+  return table.concat({ dir, env or "", id }, "\0")
 end
 
 local function encode(text)
@@ -400,6 +400,11 @@ function M.tokens(dir, env)
     end
   end
   return found
+end
+
+--- Drops one token, so that the next request logs in anew.
+function M.drop(dir, env, id)
+  entries[key_of(dir, env, id)] = nil
 end
 
 function M.any()

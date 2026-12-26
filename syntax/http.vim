@@ -15,6 +15,7 @@ syntax match httpRequest /^\(GET\|POST\|PUT\|PATCH\|DELETE\|HEAD\|OPTIONS\|TRACE
 syntax match httpMethod /^[A-Z]\+/ contained
 syntax match httpFile /^\(<@\?\|>\|>>!\?\)\s\+[^{].*$/
 syntax match httpGraphql /^\s*\(query\|mutation\|subscription\|fragment\)\>/
+syntax match httpInclude /^\(run\|import\)\ze\s/
 syntax match httpSeparator /^===.*$/
 syntax match httpDefinition /^@[A-Za-z0-9_.-]\+\s*=.*$/ contains=httpVariable
 syntax match httpComment /^\(#\|\/\/\).*$/ contains=httpOption
@@ -32,6 +33,7 @@ highlight default link httpDefinition PreProc
 highlight default link httpComment Comment
 highlight default link httpOption Special
 highlight default link httpGraphql Keyword
+highlight default link httpInclude Include
 highlight default link httpSeparator Title
 highlight default link httpFile Special
 let b:current_syntax = "http"

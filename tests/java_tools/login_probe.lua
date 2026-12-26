@@ -62,7 +62,7 @@ vim.fn.inputsecret = function() return 'p"w x' end
 send("GET {{host}}/basic", vim.base64.encode('ann:p"w x'))
 send("POST {{host}}/login?x", "userId")
 send("GET {{host}}/u", '"X 7"')
-require("config.http.client").forget()
+require("config.http.actions").forget()
 vim.fn.inputsecret = function() return "typed" end
 send("GET {{host}}/bearer", '"Bearer typed"')
 check(response():find('"cookie": null', 1, true), "forgetting drops the cookie", response())

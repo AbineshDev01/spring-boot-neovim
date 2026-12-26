@@ -20,28 +20,9 @@ local HEADERS = {
   ["X-Forwarded-For"] = {},
   ["X-Requested-With"] = { "XMLHttpRequest" },
 }
-local DYNAMIC = { "$uuid", "$timestamp", "$isoTimestamp", "$randomInt", "$random.integer(1, 100)", "$random.float(0, 1)", "$random.alphabetic(10)", "$random.alphanumeric(10)", "$random.hexadecimal(16)", "$random.email" }
+local DYNAMIC = { "$uuid", "$timestamp", "$isoTimestamp", "$randomInt", "$random.integer(1, 100)", "$random.float(0, 1)", "$random.alphabetic(10)", "$random.alphanumeric(10)", "$random.hexadecimal(16)", "$random.email", "$projectRoot", "$env.HOME" }
 local OPTIONS = { "name ", "no-redirect", "no-log", "no-cookie-jar", "timeout 30", "connection-timeout 5" }
 local KIND = vim.lsp.protocol.CompletionItemKind
-
-local endpoints = {} -- [root] = { at, list }
-
-local function with_endpoints(buf, callback)
-  local lsp = require("config.spring_run.lsp")
-  local root = lsp.project_root(buf)
-  local cached = endpoints[root]
-  if cached and vim.uv.now() - cached.at < 10000 then
-    return callback(cached.list)
-  end
-  local client = lsp.client(root)
-  if not client then
-    return callback({})
-  end
-  client:request("java-analyzer/springEndpoints", {}, function(err, result)
-    endpoints[root] = { at = vim.uv.now(), list = not err and result and result.endpoints or {} }
-    callback(endpoints[root].list)
-  end)
-end
 
 --- What fits at the end of `before`, the text left of the cursor, on line
 --- `row` of `lines`: { from = column, kind, values } or { from, path = true }.
@@ -135,13 +116,13 @@ function M:get_completions(ctx, callback)
   local entries = {}
   if place.kind == "variable" then
     local closed = ctx.line:sub(column + 1):find("^%s*}}") and "" or "}}"
-    local names = require("config.http.client").variable_names(buf)
+    local names = require("config.http.actions").variable_names(buf)
     table.sort(names)
     for _, name in ipairs(vim.list_extend(names, DYNAMIC)) do
       table.insert(entries, { label = name, text = name .. closed, kind = KIND.Variable })
     end
   elseif place.kind == "path" then
-    return with_endpoints(buf, function(list)
+    return require("config.http.endpoints").all(buf, function(list)
       for _, endpoint in ipairs(list) do
         if #endpoint.methods == 0 or vim.tbl_contains(endpoint.methods, place.method) then
           table.insert(entries, { label = (endpoint.basePath or "") .. endpoint.path, detail = endpoint.handler, kind = KIND.Function })

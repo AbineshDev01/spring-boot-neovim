@@ -101,19 +101,20 @@ end
 local ask
 
 -- Gets a token with the settings Security.Auth.<id> of the environment.
-local function authorize(ctx, name, id)
-  local env = session.envs[ctx.dir]
-  if not env then
+local function authorize(ctx, name, id, by_hand)
+  local env = session.env(ctx.env_dir)
+  local raw = file.auth(ctx.env_dir, env, id)
+  if not raw and not env then
     return nil, ('$auth.token("%s") needs an environment of http-client.env.json: pick one with <leader>jv'):format(id)
-  end
-  local raw = file.auth(ctx.dir, env, id)
-  if not raw then
+  elseif not raw then
     return nil, ("The environment %s has no Security.Auth.%s"):format(env, id)
+  elseif raw["Acquire Automatically"] == false and not by_hand then
+    return nil, ("%s does not log in by itself (Acquire Automatically): <leader>jT gets a token"):format(id)
   end
   local config, typed = nil, {}
   while true do
     local missing = {}
-    local get = file.variables(ctx.lines, ctx.dir, env, vim.tbl_extend("force", session.asked, session.globals))
+    local get = file.variables(ctx.lines, ctx.env_dir, env, vim.tbl_extend("force", session.asked, session.globals))
     local function fill(value)
       if type(value) == "table" then
         return vim.tbl_map(fill, value)
@@ -134,8 +135,8 @@ local function authorize(ctx, name, id)
       return nil, problem
     end
   end
-  local problem = oauth.acquire(ctx.dir, env, id, raw, config)
-  if not problem and not oauth.tokens(ctx.dir, env)[name] then
+  local problem = oauth.acquire(ctx.env_dir, env, id, raw, config)
+  if not problem and not oauth.tokens(ctx.env_dir, env)[name] then
     problem = "The login server sent no " .. (name:find("idToken") and "ID token; the scope openid may be missing" or "token")
   end
   if problem then
@@ -145,6 +146,12 @@ local function authorize(ctx, name, id)
     return nil, ("OAuth %s: %s"):format(id, problem)
   end
   return true
+end
+
+--- Logs in anew for Security.Auth.<id>. Returns true, or nil and why.
+function M.login(ctx, id)
+  oauth.drop(ctx.env_dir, session.env(ctx.env_dir), id)
+  return authorize(ctx, "$auth.token:" .. id, id, true)
 end
 
 -- Finds a value for each name. nil when cancelled, plus what is wrong.
@@ -200,6 +207,9 @@ local function finish(request, body)
       return nil, "WebSocket addresses start with ws:// or wss://"
     end
     request.url = (scheme and "" or "ws://") .. request.url
+    if request.tls or request.options.timeout then
+      vim.notify("WebSockets ignore certificate settings and # @timeout", vim.log.levels.WARN)
+    end
   else
     if scheme and scheme ~= "http" and scheme ~= "https" then
       return nil, "Not supported: " .. request.url
@@ -215,10 +225,25 @@ end
 function M.expand(ctx, request, variables)
   while true do
     local missing = {}
-    local env = session.envs[ctx.dir]
-    local known = vim.tbl_extend("force", session.asked, session.globals, variables or {}, env and oauth.tokens(ctx.dir, env) or {})
-    local get = file.variables(ctx.lines, ctx.dir, env, known)
+    local env, env_values = session.env(ctx.env_dir), {}
+    local known = vim.tbl_extend("force", session.asked, session.globals, variables or {}, oauth.tokens(ctx.env_dir, env))
+    local get = file.variables(ctx.lines, ctx.env_dir, env, known, env_values)
     local expanded = vim.deepcopy(request)
+    expanded.tls = file.tls(ctx.env_dir, env)
+    if expanded.tls and expanded.tls.hasCertificatePassphrase then
+      expanded.passphrase = file.expand("{{certificate-passphrase}}", get, missing)
+    end
+    for name, value in vim.spairs(session.headers) do
+      if not vim.iter(expanded.headers):any(function(pair)
+        return pair[1]:lower() == name:lower()
+      end) then
+        table.insert(expanded.headers, { name, value })
+      end
+    end
+    if expanded.save then
+      expanded.save.path = file.expand(expanded.save.path, get, missing)
+    end
+    expanded.env_values = env_values
     expanded.url = file.expand(request.url, get, missing)
     for _, pair in ipairs(expanded.headers) do
       pair[2] = file.expand(pair[2], get, missing)

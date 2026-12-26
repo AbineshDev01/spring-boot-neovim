@@ -4,7 +4,17 @@
 
 local M = {}
 
+local watchdog = require("config.http.async").watchdog
+
 local MAX_REDIRECTS = 10
+local VERSIONS = {
+  ["1.0"] = "--http1.0",
+  ["1.1"] = "--http1.1",
+  ["2"] = "--http2",
+  ["2.0"] = "--http2",
+  ["2+"] = "--http2-prior-knowledge",
+  ["3"] = "--http3",
+}
 local cookies -- the file curl keeps them in; Neovim deletes it when it ends
 
 --- "host:port" of an address, with or without a scheme.
@@ -96,8 +106,27 @@ function M.header(headers, wanted)
   end
 end
 
+--- `url` with the characters encoded that servers refuse; what is encoded
+--- already stays.
+function M.encode(url)
+  local function encoded(c)
+    return ("%%%02X"):format(c:byte())
+  end
+  local head, query = url:match("^([^?]*)(.*)$")
+  head = head:gsub("[^%w%-._~:/?#%[%]@!$&'()*+,;=%%]", encoded)
+  return head .. query:gsub("[^%w%-._~:/?#@!$&'()*+,;=%%]", encoded)
+end
+
 local function config_of(request, body)
-  local config = { option("url", (request.url:gsub(" ", "%%20"))) }
+  local config = { option("url", M.encode(request.url)) }
+  -- a certificate is only for the server it was set up for
+  local tls = request.tls or {}
+  for name, value in pairs({ cert = tls.clientCertificate, key = tls.clientCertificateKey, pass = request.passphrase }) do
+    table.insert(config, option(name, value))
+  end
+  if tostring(tls.clientCertificate):find("%.p12$") or tostring(tls.clientCertificate):find("%.pfx$") then
+    table.insert(config, option("cert-type", "P12"))
+  end
   local has_type = false
   for _, pair in ipairs(request.headers) do
     has_type = has_type or pair[1]:lower() == "content-type"
@@ -156,12 +185,12 @@ function M.run(request, body, on_part, on_done)
     local config, temporary = config_of(current, current_body)
     local cmd = { "curl", "--disable", "-sS", "-i", "-N", "-g", "--proto", "=http,https", "--suppress-connect-headers" }
     vim.list_extend(cmd, { "--connect-timeout", current.options["connection-timeout"] or "15" })
-    if current.options.timeout then
-      vim.list_extend(cmd, { "--max-time", current.options.timeout })
-    end
+    table.insert(cmd, VERSIONS[current.version or ""])
     if M.is_local(current.url) then
       -- development certificates are self-signed, and proxies do not know us
       vim.list_extend(cmd, { "-k", "--noproxy", "*" })
+    elseif current.tls and current.tls.verifyHostCertificate == false then
+      table.insert(cmd, "-k")
     end
     vim.list_extend(cmd, { "-K", "-" })
     local scheduled = false
@@ -170,6 +199,9 @@ function M.run(request, body, on_part, on_done)
       stdout = function(_, data)
         if not data then
           return
+        end
+        if state.watchdog then
+          state.watchdog.touch()
         end
         if state.head_done then
           table.insert(state.parts, data)
@@ -193,6 +225,7 @@ function M.run(request, body, on_part, on_done)
       end,
     }, vim.schedule_wrap(function(result)
       state.over = true
+      state.watchdog.stop()
       if temporary then
         os.remove(temporary)
       end
@@ -201,6 +234,9 @@ function M.run(request, body, on_part, on_done)
       response.ms = (vim.uv.hrtime() - started) / 1e6
       if cancelled then
         response.error, response.cancelled = "Cancelled", true
+        return on_done(response)
+      elseif state.quiet then
+        response.error = ("Nothing arrived for %s s (# @timeout)"):format(current.options.timeout)
         return on_done(response)
       elseif result.code ~= 0 then
         response.error, response.code = vim.trim(result.stderr or ""), result.code
@@ -227,6 +263,9 @@ function M.run(request, body, on_part, on_done)
         response.error = "Not followed: the body would go to " .. target
         return on_done(response)
       end
+      if authority(target) ~= authority(current.url) then
+        next_request.tls, next_request.passphrase = nil, nil
+      end
       next_request.headers = vim.tbl_filter(function(pair)
         local name = pair[1]:lower()
         if authority(target) ~= authority(current.url) and (name == "authorization" or name == "cookie") then
@@ -240,6 +279,11 @@ function M.run(request, body, on_part, on_done)
       return on_done({ headers = {}, body = "", redirects = redirects, error = "curl is not installed" })
     end
     running = process
+    -- as in IntelliJ this limits the silence, not the whole of a stream
+    state.watchdog = watchdog(current.options.timeout, function()
+      state.quiet = true
+      process:kill("sigterm")
+    end)
   end
 
   attempt(request, body)
