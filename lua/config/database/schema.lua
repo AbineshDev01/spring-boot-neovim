@@ -426,9 +426,10 @@ function M.offline(root)
   end
   local mtime = stat.mtime.sec .. "." .. stat.mtime.nsec
   if not (offline[path] and offline[path].mtime == mtime) then
-    local model = { schemas = {}, quoted = {} }
+    local text = env_file.read_text(path) or ""
+    local model = { schemas = {}, quoted = {}, source = text:match("^%-%- live schema: ([^\n]*)") }
     local by_name = {}
-    for _, statement in ipairs(sql.statements(env_file.read_text(path) or "")) do
+    for _, statement in ipairs(sql.statements(text)) do
       local ok, tbl = pcall(parse_table, statement.tokens, model)
       if ok then -- else somebody edited the file
         tbl.schema = tbl.schema or "main"

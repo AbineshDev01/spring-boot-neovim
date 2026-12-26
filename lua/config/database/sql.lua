@@ -22,10 +22,14 @@ grant group having in inner insert intersect into is join key leading left like 
 or order outer primary references right row rows select set some table then to trailing true union unique update
 user using value values when where window with
 ]])
-M.KEYWORDS = vim.tbl_extend("force", set([[
+M.KEYWORDS = vim.tbl_extend(
+  "force",
+  set([[
 add alter begin coalesce commit count explain if index max min replace returning rollback sum avg truncate view
 over partition schema cascade ilike lower upper
-]]), M.RESERVED)
+]]),
+  M.RESERVED
+)
 for _, word in ipairs({ "user", "key", "value", "row", "rows" }) do
   M.KEYWORDS[word] = nil
 end
@@ -259,7 +263,8 @@ function M.classify(statement)
     end
     if first == "pragma" and i == at + 1 then
       -- the rest of them can change something
-      reads = after == nil or (token.text:find("_x?info$") or token.text:find("_list$") or token.text:find("_check$"))
+      reads = after == nil
+        or (token.text:find("_x?info$") or token.text:find("_list$") or token.text:find("_check$"))
           and after.text ~= "="
     end
   end
@@ -364,9 +369,10 @@ function M.locate(sql, message, position, dialect)
     return ok and byte or nil, 1
   end
   local before = message:match('SQL statement "(.*)%[%*%]') -- H2
-  before = before and before:gsub('""', '"'):gsub("\\(%x%x%x%x)", function(hex)
-    return vim.fn.nr2char(tonumber(hex, 16), true)
-  end)
+  before = before
+    and before:gsub('""', '"'):gsub("\\(%x%x%x%x)", function(hex)
+      return vim.fn.nr2char(tonumber(hex, 16), true)
+    end)
   if before and vim.startswith(sql, before) then
     return math.min(#before, #sql - 1), 1
   elseif message:find("incomplete input", 1, true) then

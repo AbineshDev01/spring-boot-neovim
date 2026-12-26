@@ -7,14 +7,14 @@
 --
 -- A password in there is always a reference to an environment variable.
 --
--- source: { name, kind = "spring" | "manual", url, user, password (as defined,
---           maybe ${...}), ask_password, driver, read_only, profiles, module,
+-- source: { name, kind = "spring" | "manual", url, user, password (maybe
+--           ${...}), ask_password, driver, read_only, profiles, module,
 --           uri = a file of the application, cwd }
 
+local environment = require("config.spring_run.environment")
 local files = require("config.database.files")
 local lsp = require("config.spring_run.lsp")
 local process = require("config.spring_run.process")
-local store = require("config.spring_run.store")
 
 local M = {}
 
@@ -51,36 +51,15 @@ end
 
 -- -- Placeholders ----------------------------------------------------------
 
--- What the application would see: the run configuration's variables (and its
--- env file) on top of Neovim's own environment.
-local function environment(root, module)
-  local configs = store.read(root).configs
-  local config = module and store.for_tests(configs, module) or configs[1]
-  local env = config and store.env(root, config) or {}
-  return function(name)
-    local relaxed = name:gsub("[.]", "_"):gsub("-", ""):upper() -- db.password -> DB_PASSWORD
-    return env[name] or vim.env[name] or env[relaxed] or vim.env[relaxed]
-  end
-end
-
---- Fills in ${NAME} and ${NAME:default}. Returns the text and the name of a
---- variable that is not set, if any.
-function M.resolve(root, source, text)
-  local lookup, missing = environment(root, source.module), nil
-  for _ = 1, 10 do -- defaults can be placeholders too
-    local count
-    text, count = text:gsub("%${([^${}]*)}", function(inner)
-      local name, default = inner:match("^([^:]*):(.*)$")
-      local value = lookup(name or inner) or default
-      if not value then
-        missing = inner
-      end
-      return value
-    end)
-    if count == 0 or missing then
-      break
-    end
-  end
+--- Fills in ${NAME} from Neovim's environment. The language server has done so
+--- for Spring's properties: what is left there it could not resolve. Returns
+--- the text and the name of a variable that is not set, if any.
+function M.resolve(text)
+  local missing
+  text = text:gsub("%${([^}]*)}", function(name)
+    missing = missing or (not vim.env[name] and name) or nil
+    return vim.env[name]
+  end)
   return text, missing
 end
 
@@ -108,8 +87,11 @@ local function parse_spring(root, uri, result)
       end
     end
   end
-  local module = type(result.module) == "string" and result.module ~= "" and result.module or nil
-  local config = module and store.for_tests(store.read(root).configs, module)
+  local module = result.module ~= vim.NIL and result.module or nil
+  local config = environment.config(root)
+  if config and module and config.module ~= module then
+    config = nil
+  end
   local sources = {}
   for name, group in pairs(groups) do
     local function value(field)
@@ -124,7 +106,6 @@ local function parse_spring(root, uri, result)
         url = value("url"),
         user = value("user"),
         password = value("password"),
-        ask_password = group.password ~= nil and value("password") == nil,
         driver = value("driver"),
         profiles = result.activeProfiles or {},
         module = module,
@@ -143,6 +124,7 @@ local unsupported = false
 --- The data sources of the application `uri` belongs to, for the active
 --- profile. `callback(sources)`.
 function M.from_spring(root, uri, callback)
+  environment.sync(root) -- which profiles, arguments and variables count
   local params = { uri = uri, prefix = "spring.datasource" }
   lsp.request("java-analyzer/springEnvironment", params, function(err, result)
     -- a server from before this request: said once, not on every refresh

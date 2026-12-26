@@ -174,7 +174,8 @@ local function query_at_cursor()
           end
           local query, culprit = constant(arguments.value)
           if not query then
-            return nil, culprit and ("The query is not only made of literals: " .. culprit) or "This @Query has no query"
+            return nil,
+              culprit and ("The query is not only made of literals: " .. culprit) or "This @Query has no query"
           end
           return query
         end

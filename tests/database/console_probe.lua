@@ -3,6 +3,7 @@ local T = dofile(vim.env.PROBE_COMMON)
 local check, wait, run = T.check, T.wait, T.run
 local PASSWORD = "Zx9-correct-horse"
 vim.o.columns, vim.o.lines = 180, 50
+vim.env.PROBE_LITE_FILE = "lite.db"
 local database = require("config.database")
 local grid = require("config.database.grid")
 
@@ -30,7 +31,7 @@ add("lite", "jdbc:sqlite:lite.db", "")
 T.choices = { "Read and write" }
 add("memory", "jdbc:h2:mem:x", "")
 T.choices = { "Read-only" }
-add("live lite", "jdbc:sqlite:${LITE_FILE:lite.db}", "")
+add("live lite", "jdbc:sqlite:${PROBE_LITE_FILE}", "")
 local stored = vim.json.decode(table.concat(vim.fn.readfile(T.root .. "/.java-analyzer/data-sources.json"), "\n"))
 check(#stored == 4 and stored[1].password == nil and stored[4].readOnly, "stored without it", stored)
 
@@ -235,7 +236,7 @@ T.confirms = { 1 }
 T.press("result", "R")
 wait(function() return not live.read_only end, 3000)
 run("insert into t values (4, 'b')")
-check(T.text("result") == "1 rows affected", "until switched off for the session", T.text("result"))
+check(T.text("result") == "1 row affected", "until switched off for the session", T.text("result"))
 
 -- the password
 database.activate(ctx, "shop")

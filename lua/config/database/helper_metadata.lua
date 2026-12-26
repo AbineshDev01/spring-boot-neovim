@@ -45,9 +45,24 @@ final class Metadata {
             }
         }
         List<Object> columns = new ArrayList<>();
-        try (ResultSet set = meta.getColumns(catalog(connection, schema), pattern(schema), "%", "%")) {
+        if (NvimDatabaseHelper.is("SQLite")) { // its driver fails when asked for many tables at once
+            for (Object table : tables) {
+                columns(meta, schema, (String) ((List<?>) table).get(0), columns);
+            }
+        } else {
+            columns(meta, schema, null, columns);
+        }
+        result.put("tables", tables);
+        result.put("columns", columns);
+    }
+
+    /** The columns of one table, or with null of all. */
+    private static void columns(DatabaseMetaData meta, String schema, String table, List<Object> columns)
+            throws SQLException {
+        String pattern = table == null ? "%" : table;
+        try (ResultSet set = meta.getColumns(catalog(meta.getConnection(), schema), pattern(schema), pattern, "%")) {
             while (set.next()) {
-                if (belongs(set, schema)) {
+                if (belongs(set, schema) && (table == null || table.equals(set.getString(3)))) {
                     // in this order: Oracle streams the default, which has to be read last to first
                     String fallback = set.getString(13);
                     columns.add(Arrays.asList(set.getString(3), set.getString(4), set.getInt(5), set.getString(6),
@@ -55,8 +70,6 @@ final class Metadata {
                 }
             }
         }
-        result.put("tables", tables);
-        result.put("columns", columns);
     }
 
     /** schema, tables: primary key, foreign keys and indexes of each. */

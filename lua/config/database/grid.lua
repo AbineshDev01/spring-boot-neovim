@@ -107,7 +107,7 @@ local function draw(keep)
     local lines = vim.split(result.error .. "\n\n" .. current.statement.text, "\n")
     grid_view.set_lines(ui.buf, lines, "DiagnosticError")
   elseif result then
-    grid_view.set_lines(ui.buf, { ("%d rows affected"):format(result.count) })
+    grid_view.set_lines(ui.buf, { ("%d row%s affected"):format(result.count, result.count == 1 and "" or "s") })
   else
     grid_view.set_lines(ui.buf, { "" })
   end

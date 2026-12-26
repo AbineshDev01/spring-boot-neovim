@@ -121,18 +121,20 @@ local function run_in_buffer(buf, text, row, column, find, options)
       marks[i] = ok and mark or nil
     end
     options = options or {}
-    options.on_error = not options.prepare and function(index, message, offset, length)
-      local mark = marks[index] and vim.api.nvim_buf_is_valid(buf)
-        and vim.api.nvim_buf_get_extmark_by_id(buf, ns, marks[index], {})
-      if not (mark and mark[1]) then
-        return
+    options.on_error = not options.prepare
+      and function(index, message, offset, length)
+        local mark = marks[index]
+          and vim.api.nvim_buf_is_valid(buf)
+          and vim.api.nvim_buf_get_extmark_by_id(buf, ns, marks[index], {})
+        if not (mark and mark[1]) then
+          return
+        end
+        local down, right = position(statements[index].text, (offset or 0) + 1)
+        local lnum, col = mark[1] + down, down == 0 and mark[2] + right or right
+        vim.diagnostic.set(ns, buf, {
+          { lnum = lnum, col = col, end_col = col + (length or 1), message = message, source = "database" },
+        })
       end
-      local down, right = position(statements[index].text, (offset or 0) + 1)
-      local lnum, col = mark[1] + down, down == 0 and mark[2] + right or right
-      vim.diagnostic.set(ns, buf, {
-        { lnum = lnum, col = col, end_col = col + (length or 1), message = message, source = "database" },
-      })
-    end
     M.run(ctx, connection, options.prepare and options.prepare(statements, connection) or statements, options)
   end)
 end

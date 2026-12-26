@@ -3,7 +3,8 @@
 -- in Java code all go through here.
 --
 -- context: { root, sources, hint, active = source name, connections = by name,
---            passwords = by name, for this session only }
+--            passwords = by name, for this session only, ask = by name, whether to
+--            ask for a password none is configured for }
 -- connection: { name, source, client, model (see schema.lua), read_only,
 --               manual = commits by hand, begun = after a typed BEGIN,
 --               dirty = has uncommitted changes }
@@ -32,7 +33,8 @@ end
 function M.context(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local root = vim.b[bufnr].database_root or lsp.project_root(bufnr)
-  contexts[root] = contexts[root] or { root = root, sources = {}, connections = {}, connecting = {}, passwords = {} }
+  contexts[root] = contexts[root]
+    or { root = root, sources = {}, connections = {}, connecting = {}, passwords = {}, ask = {} }
   return contexts[root]
 end
 
@@ -55,7 +57,9 @@ function M.model(ctx)
   if connection and #connection.model.schemas > 0 then
     return connection.model
   end
-  return schema.offline(ctx.root)
+  local model = schema.offline(ctx.root)
+  -- never the tables of another data source
+  return model and (not ctx.active or model.source == ctx.active) and model or nil
 end
 
 --- Finds the data sources again. `callback()` is optional.
@@ -130,7 +134,7 @@ local function connect_options(ctx, source)
   local missing
   for _, field in ipairs({ "url", "user" }) do
     if source[field] then
-      options[field], missing = sources.resolve(ctx.root, source, source[field])
+      options[field], missing = sources.resolve(source[field])
       if missing then
         return nil, ("%s: %s is not set (used in its %s)"):format(source.name, missing, field)
       end
@@ -147,9 +151,9 @@ local function connect_options(ctx, source)
     return nil, ""
   end
   if source.password then
-    options.password, missing = sources.resolve(ctx.root, source, source.password)
+    options.password, missing = sources.resolve(source.password)
   end
-  if source.ask_password or missing then
+  if source.ask_password or ctx.ask[source.name] or missing then
     options.password = ctx.passwords[source.name]
     if not options.password then
       local prompt = ("Password of %s for %s: "):format(options.user or "?", source.name)
@@ -247,7 +251,12 @@ function M.connect(ctx, name, callback)
           finish(opened(ctx, source, options, db, result))
         else
           ctx.passwords[name] = nil -- it may have been the wrong one
-          finish(nil, connect_error(source, options, result))
+          local message = connect_error(source, options, result)
+          if options.user and not options.password then
+            ctx.ask[name] = true -- the application may get it from somewhere we do not see
+            message = message .. "\nIt was tried without a password; connecting again asks for one."
+          end
+          finish(nil, message)
         end
       end)
     end
@@ -418,7 +427,8 @@ function M.allowed(connection, statements)
   if #dangers == 0 then
     return true
   end
-  return vim.fn.confirm(table.concat(dangers, "\n\n"), "&Run on " .. connection.name:gsub("&", "") .. "\n&Cancel", 2) == 1
+  return vim.fn.confirm(table.concat(dangers, "\n\n"), "&Run on " .. connection.name:gsub("&", "") .. "\n&Cancel", 2)
+    == 1
 end
 
 --- Keeps track of the transaction after `statement` succeeded.
@@ -434,26 +444,23 @@ function M.ran(connection, statement)
   return class
 end
 
-vim.api.nvim_create_autocmd("VimLeavePre", {
+-- Exiting cannot be called off here, but nothing should get lost silently.
+vim.api.nvim_create_autocmd("ExitPre", {
   callback = function()
     for _, ctx in pairs(contexts) do
       for _, connection in pairs(ctx.connections) do
-        if connection.dirty and #vim.api.nvim_list_uis() > 0 then
-          local question = connection.name .. " has uncommitted changes."
-          if vim.fn.confirm(question, "&Commit\n&Roll back", 2) == 1 then
-            local over = false
-            M.end_transaction(connection, "commit", function()
-              over = true
-            end)
-            vim.wait(10000, function()
-              return over
-            end, 10)
-          end
+        local question = connection.name .. " has uncommitted changes."
+        if connection.dirty and vim.fn.confirm(question, "&Commit\n&Roll back", 1) == 1 then
+          M.end_transaction(connection, "commit")
+          vim.wait(10000, function()
+            return not connection.dirty or connection.client.gone ~= nil
+          end, 10)
         end
       end
     end
-    client.close_all()
   end,
 })
+
+vim.api.nvim_create_autocmd("VimLeavePre", { callback = client.close_all })
 
 return M

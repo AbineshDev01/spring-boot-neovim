@@ -176,48 +176,53 @@ end
 local function start(java, class_paths, cwd, on_exit)
   local client = setmetatable({ last_id = 0, pending = {} }, Client)
   local partial, errors = {}, ""
-  local started, process = pcall(vim.system, {
-    java,
-    "-Xmx512m",
-    "-Duser.language=en", -- sql.locate reads the messages
-    "-cp",
-    table.concat(class_paths, ":"),
-    MAIN_CLASS,
-  }, {
-    cwd = cwd,
-    stdin = true,
-    stdout = function(_, data)
-      local from = 1
-      while data do
-        local newline = data:find("\n", from, true)
-        table.insert(partial, data:sub(from, (newline or #data + 1) - 1))
-        if not newline then
-          return
+  local started, process = pcall(
+    vim.system,
+    {
+      java,
+      "-Xmx512m",
+      "-Duser.language=en", -- sql.locate reads the messages
+      "-cp",
+      table.concat(class_paths, ":"),
+      MAIN_CLASS,
+    },
+    {
+      cwd = cwd,
+      stdin = true,
+      stdout = function(_, data)
+        local from = 1
+        while data do
+          local newline = data:find("\n", from, true)
+          table.insert(partial, data:sub(from, (newline or #data + 1) - 1))
+          if not newline then
+            return
+          end
+          local line = table.concat(partial)
+          partial, from = {}, newline + 1
+          vim.schedule(function()
+            on_line(client, line)
+          end)
         end
-        local line = table.concat(partial)
-        partial, from = {}, newline + 1
-        vim.schedule(function()
-          on_line(client, line)
-        end)
+      end,
+      stderr = function(_, data)
+        errors = (errors .. (data or "")):sub(-2000)
+      end,
+    },
+    vim.schedule_wrap(function(result)
+      clients[client] = nil
+      local why = client.gone or ("The database process ended (exit code %d) %s"):format(result.code, vim.trim(errors))
+      local expected = client.gone ~= nil
+      client.gone = why
+      local pending = client.pending
+      client.pending = {}
+      for _, callback in pairs(pending) do
+        callback({ error = why })
       end
-    end,
-    stderr = function(_, data)
-      errors = (errors .. (data or "")):sub(-2000)
-    end,
-  }, vim.schedule_wrap(function(result)
-    clients[client] = nil
-    local why = client.gone or ("The database process ended (exit code %d) %s"):format(result.code, vim.trim(errors))
-    local expected = client.gone ~= nil
-    client.gone = why
-    local pending = client.pending
-    client.pending = {}
-    for _, callback in pairs(pending) do
-      callback({ error = why })
-    end
-    if not expected then
-      on_exit(why)
-    end
-  end))
+      if not expected then
+        on_exit(why)
+      end
+    end)
+  )
   if not started then
     return nil, "Could not start java: " .. tostring(process)
   end
@@ -249,14 +254,19 @@ function M.connect(root, options, on_done)
       return
     end
     local read_only = options.read_only and 1 or 0
-    client:request("connect", { options.url, options.user, options.password, options.driver, read_only }, function(result)
-      if result.error then
-        client:close()
-        on_done(nil, result.error)
-      else
-        on_done(client, result)
-      end
-    end, 5)
+    client:request(
+      "connect",
+      { options.url, options.user, options.password, options.driver, read_only },
+      function(result)
+        if result.error then
+          client:close()
+          on_done(nil, result.error)
+        else
+          on_done(client, result)
+        end
+      end,
+      5
+    )
   end)
 end
 

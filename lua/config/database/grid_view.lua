@@ -9,7 +9,8 @@ local ns = vim.api.nvim_create_namespace("database-grid")
 local MAX_WIDTH = 50
 local SEPARATOR = " │ "
 local SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
-local NUMERIC = { [-6] = true, [-5] = true, [2] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true, [8] = true }
+local NUMERIC =
+  { [-6] = true, [-5] = true, [2] = true, [3] = true, [4] = true, [5] = true, [6] = true, [7] = true, [8] = true }
 
 --- Whether a result column holds numbers.
 function M.is_numeric(column)
@@ -169,7 +170,8 @@ end
 local function status(tab)
   if tab.running then
     local seconds = (vim.uv.now() - tab.started) / 1000
-    return SPINNER[math.floor(vim.uv.now() / 120) % #SPINNER + 1] .. (" Running… %.0f s, <C-c> cancels"):format(seconds)
+    return SPINNER[math.floor(vim.uv.now() / 120) % #SPINNER + 1]
+      .. (" Running… %.0f s, <C-c> cancels"):format(seconds)
   end
   local result = tab.result
   if not result then

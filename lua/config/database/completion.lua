@@ -22,7 +22,8 @@ local function set(words)
 end
 
 local BEFORE_TABLE = set({ "from", "join", "into", "update", "table", "truncate", "describe" })
-local CLAUSES = set({ "from", "where", "on", "set", "select", "group", "order", "having", "values", "using", "returning" })
+local CLAUSES =
+  set({ "from", "where", "on", "set", "select", "group", "order", "having", "values", "using", "returning" })
 
 local function word(token)
   return token and token.kind == "word" and token.text:lower() or ""

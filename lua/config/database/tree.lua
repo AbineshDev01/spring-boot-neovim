@@ -108,7 +108,8 @@ local function build_rows()
   end
   for _, source in ipairs(ctx.sources) do
     local connection = ctx.connections[source.name]
-    local notes = { source.kind == "spring" and table.concat(vim.list_extend({ "Spring" }, source.profiles), " ") or nil }
+    local used = connection and connection.source or source -- another profile may be active by now
+    local notes = { used.kind == "spring" and table.concat(vim.list_extend({ "Spring" }, used.profiles), " ") or nil }
     if ctx.connecting[source.name] then
       table.insert(notes, "connecting…")
     elseif connection then
@@ -117,6 +118,9 @@ local function build_rows()
     local warnings = {}
     if connection and connection.read_only then
       table.insert(warnings, "read-only")
+    end
+    if used.url ~= source.url or not vim.deep_equal(used.profiles, source.profiles) then
+      table.insert(warnings, "configuration changed, reconnect (d)")
     end
     if connection and connection.dirty then
       table.insert(warnings, "● uncommitted changes")
@@ -186,7 +190,13 @@ function M.refresh()
   vim.bo[ui.buf].modifiable = false
   vim.api.nvim_buf_clear_namespace(ui.buf, ns, 0, -1)
   for _, mark in ipairs(marks) do
-    vim.api.nvim_buf_set_extmark(ui.buf, ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4], strict = false })
+    vim.api.nvim_buf_set_extmark(
+      ui.buf,
+      ns,
+      mark[1],
+      mark[2],
+      { end_col = mark[3], hl_group = mark[4], strict = false }
+    )
   end
   local filter = ui.filter and "  %#DiagnosticWarn#/" .. ui.filter:gsub("%%", "%%%%") or ""
   vim.wo[ui.win].winbar = " %#TestConsoleTab#Database%*" .. filter .. "%=%#TestConsoleMuted#? help "
