@@ -101,7 +101,9 @@ interface, move, ...) put the cursor on its name.
 `<leader>jh` writes the request to `http/<Controller>.http`, in the format of IntelliJ's HTTP client:
 URL, required parameters and a JSON body made from the request class. `{{token}}` and other unknown
 variables are asked for and never saved. Endpoints that your `SecurityFilterChain` or `@PreAuthorize`
-protects get the header for it, Basic or Bearer. After a login request, `{{token}}` is the token of its
+protects get the header for it, Basic or Bearer. It also works on GraphQL handlers (fields and variables
+come from your schema) and `.graphqls` files, STOMP and WebSocket handlers, and methods of `.proto` files
+and gRPC services. After a login request, `{{token}}` is the token of its
 response and cookies are kept, both only until Neovim ends. Anything but reading from a remote server
 asks first.
 
@@ -115,7 +117,8 @@ asks first.
 | `<leader>jT` | log in anew for an OAuth token (see below) |
 | `<leader>jy` / `<leader>ji` | copy the request as `curl` / insert a copied `curl` command |
 | `<leader>jF` | forget tokens, passwords, cookies and the earlier responses of the project |
-| in the response | `H` headers, `r` send again, `s` save, `x` stop a stream, `i` write to a WebSocket, `q` close |
+| `:HttpImport` | requests from a Postman collection or environment, or an OpenAPI file (YAML or JSON) or address |
+| in the response | `H` headers, `F` filter with JSONPath, `d` compare with an earlier one, `r` send again, `s` save, `x` stop a stream, `i` write to a WebSocket, `q` close |
 
 Streams show while they arrive. A request to your application that no controller method answers gets a
 hint. Uploads ask for the file when `<leader>jh` writes them. Methods, your endpoints, headers and variables are completed. Scripts work
@@ -155,8 +158,19 @@ run ./orders.http (@host=http://localhost:8081, @user=ann)
 
 `{{$projectRoot}}`, `{{$env.NAME}}` and the `$shared` part of `http-client.env.json` work as in IntelliJ,
 and so do client certificates (`SSLConfiguration`). Sending one of your environment variables to a remote
-server asks first. Scripts have `crypto`, `btoa`, `URL`, `client.global.headers` and `client.variables`, but
-no `$env` and no `$random`. A list in a variable does not send one request for each of its items.
+server asks first, also when a script has read it. Scripts have `$env`, `$random`, `crypto`, `btoa`, `URL`,
+`client.global.headers` and `client.variables`.
+
+A variable that is a list sends one request for each item, and JSONPath picks from it: with
+`"users": [{ "id": 1 }, { "id": 2 }]` in the environment, `GET {{host}}/users/{{users[*].id}}` sends two.
+In scripts `request.iteration()` says which one it is. `{{$random.name.fullName}}`,
+`{{$random.address.city}}` and the like make up data; `<C-Space>` lists them.
+
+`Authorization: Digest user password` logs in with Digest. `vim.g.http_client_proxy = "http://proxy:3128"`
+sets a proxy for remote servers, else `https_proxy` and `no_proxy` count.
+
+An import opens as a new file that `:w` keeps. Postman's scripts are not converted, and an OpenAPI
+description has to be one file.
 
 Other protocols, written as in IntelliJ:
 

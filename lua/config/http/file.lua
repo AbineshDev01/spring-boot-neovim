@@ -1,19 +1,31 @@
 -- .http files as IntelliJ writes them: requests after `###` lines, variables
 -- as {{name}} from `@name = value` lines and http-client.env.json.
 
+local dynamic = require("config.http.dynamic")
+local jsonpath = require("config.http.jsonpath")
+
 local M = {}
 
--- {{name}}, {{$random.integer(1, 5)}}
-local VARIABLE = "{{%s*(%$?[%w_.-]+%(?[%d%s.,-]*%)?)%s*}}"
 local RUN = "^run%s+(%S.*)$"
 local IMPORT = "^import%s+(%S.-)%s*$"
+
+-- Whether {{text}} is a variable: a name, one of IntelliJ's functions, or a
+-- JSONPath into a variable like users[*].name. Other templates stay.
+local function is_variable(text)
+  if text:find("^%$?[%w_.-]+%(?[%d%s.,-]*%)?$") or text:find("^%$random%.[%w.]+%([^()]*%)$") then
+    return true
+  end
+  local rest, brackets = text:gsub("%b[]", "")
+  return brackets > 0 and rest:find("^%$?[%w_.*-]+$") ~= nil
+end
 
 -- Replaces every {{…}} that `value_of` knows. OAuth tokens, as in
 -- {{$auth.token("id")}}, are asked for as "$auth.token:id".
 local function replace(text, value_of)
-  return (text:gsub("{{[^{}]*}}", function(whole)
-    local kind, id = whole:match("^{{%s*%$auth%.(%a+)%(%s*[\"']([^\"']+)[\"']%s*%)%s*}}$")
-    local name = kind and "$auth." .. kind .. ":" .. id or whole:match("^" .. VARIABLE .. "$")
+  return (text:gsub("{{([^{}]*)}}", function(inner)
+    inner = vim.trim(inner)
+    local kind, id = inner:match("^%$auth%.(%a+)%(%s*[\"']([^\"']+)[\"']%s*%)$")
+    local name = kind and "$auth." .. kind .. ":" .. id or is_variable(inner) and inner
     return name and value_of(name)
   end))
 end
@@ -266,60 +278,6 @@ function M.environments(dir)
   return vim.fn.sort(vim.tbl_keys(names))
 end
 
-local LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-local function random_text(from, length)
-  local out = {}
-  for i = 1, math.min(tonumber(length) or 10, 10000) do
-    local at = math.random(#from)
-    out[i] = from:sub(at, at)
-  end
-  return table.concat(out)
-end
-
--- The value of one of IntelliJ's dynamic variables, or nil. `used` gets the
--- values that come from the environment of the user.
-local function dynamic(name, dir, used)
-  local from_env = name:match("^%$env%.([%w_]+)$")
-  if from_env then
-    local value = vim.env[from_env]
-    used[from_env] = value
-    return value
-  elseif name == "$projectRoot" or name == "$historyFolder" then
-    local root = vim.fs.root(dir, ".git") or vim.fs.root(dir, { "pom.xml", "build.gradle", "build.gradle.kts" }) or dir
-    return name == "$projectRoot" and root or root .. "/.idea/httpRequests"
-  end
-  math.randomseed(vim.uv.hrtime() % 2 ^ 31)
-  local what, arguments = name:match("^%$random%.(%a+)%(?([^)]*)%)?$")
-  local first, second = (arguments or ""):match("^%s*(-?[%d.]*)%s*,?%s*(-?[%d.]*)")
-  if name == "$uuid" or what == "uuid" then
-    return (("xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx"):gsub("x", function()
-      return ("%x"):format(math.random(0, 15))
-    end))
-  elseif name == "$timestamp" then
-    return tostring(os.time())
-  elseif name == "$isoTimestamp" then
-    return os.date("!%Y-%m-%dT%H:%M:%SZ")
-  elseif name == "$randomInt" then
-    return tostring(math.random(0, 1000))
-  elseif what == "integer" or what == "float" then
-    local low, high = tonumber(first) or 0, tonumber(second) or 1000
-    if low >= high then
-      return nil
-    end
-    -- the upper end is not included, as in IntelliJ
-    return what == "float" and tostring(low + math.random() * (high - low)) or tostring(math.random(low, high - 1))
-  elseif what == "alphabetic" then
-    return random_text(LETTERS, first)
-  elseif what == "alphanumeric" then
-    return random_text(LETTERS .. "0123456789_", first)
-  elseif what == "hexadecimal" then
-    return random_text("0123456789abcdef", first)
-  elseif what == "email" then
-    return random_text(LETTERS:sub(1, 26), 8) .. "@example.com"
-  end
-end
-
 --- The variables a file and its environment `env` define.
 function M.defined(lines, dir, env)
   local values = environment(dir, env)
@@ -333,25 +291,71 @@ function M.defined(lines, dir, env)
   return values
 end
 
+--- A value of a variable as text; tables become JSON.
+function M.text(value)
+  if type(value) == "table" then
+    return vim.json.encode(value)
+  elseif type(value) == "number" and value % 1 == 0 and math.abs(value) < 2 ^ 53 then
+    return ("%d"):format(value)
+  end
+  return tostring(value)
+end
+
+-- The value of a path like client.host or $.users..id in the variables
+-- `find` knows: its text, or a list of texts.
+local function by_path(name, find)
+  local base, rest = name:gsub("^%$%.?", ""):match("^([%w_-]+)(.+)$")
+  local value = base and find(base)
+  if value == nil then
+    return nil
+  end
+  local found, definite = jsonpath.query(M.text(value), (rest:gsub("%.%[", "[")))
+  if not found or #found == 0 then
+    return nil
+  end
+  local list = found
+  if definite then
+    list = jsonpath.elements(found[1])
+  end
+  return list and vim.tbl_map(jsonpath.plain, list) or jsonpath.plain(found[1])
+end
+
 --- What {{name}} stands for in a file: a function returning nil for unknown
 --- names. `asked` holds values the user typed or a script set; they win.
---- `used`, if given, gets the values of {{$env.NAME}}.
-function M.variables(lines, dir, env, asked, used)
+--- `used`, if given, gets the values of {{$env.NAME}}. A list stands for one
+--- request each: `loop` = { index, sizes = {}, values = {} } picks the element
+--- and gets the sizes of the lists and the values in order.
+function M.variables(lines, dir, env, asked, used, loop)
   local values = M.defined(lines, dir, env)
-  local function get(name, depth)
+  loop = loop or { index = 0, sizes = {}, values = {} }
+  local function find(name)
     if asked[name] ~= nil then
-      return tostring(asked[name]) -- as it is: it may come from a server
-    elseif values[name] == nil then
-      return dynamic(name, dir, used or {})
+      return asked[name], true
     end
-    -- variables of files may use others
-    local value = tostring(values[name])
-    return depth > 5 and value or replace(value, function(inner)
+    return values[name]
+  end
+  local function get(name, depth)
+    local value, as_is = find(name)
+    if value == nil and name:find("[.%[]") then
+      value, as_is = by_path(name, find), true
+    end
+    if value == nil then
+      return dynamic.value(name, dir, used or {})
+    elseif type(value) == "table" and vim.islist(value) then
+      table.insert(loop.sizes, #value)
+      local one = value[loop.index + 1]
+      return one ~= nil and M.text(one) or ""
+    end
+    value = M.text(value)
+    -- variables of files may use others; the rest may come from a server
+    return (as_is or depth > 5) and value or replace(value, function(inner)
       return get(inner, depth + 1)
     end)
   end
   return function(name)
-    return get(name, 0)
+    local value = get(name, 0)
+    table.insert(loop.values, value or "")
+    return value
   end
 end
 

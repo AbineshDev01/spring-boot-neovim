@@ -28,7 +28,48 @@ function M.history()
     end,
   }, function(entry)
     if entry then
+      entry.response.dir = name ~= "" and vim.fs.dirname(name) or nil
       window.show(entry.response)
+    end
+  end)
+end
+
+--- Compares `response` with an earlier one, side by side in a new tab.
+function M.compare(response)
+  local entries = vim.tbl_filter(function(entry)
+    -- the newest one may be this very response
+    return entry.response.ms ~= response.ms
+  end, history.list(response.dir or vim.uv.cwd()))
+  if #entries == 0 then
+    vim.notify("There is no other response to compare with", vim.log.levels.INFO)
+    return
+  end
+  -- answers to the same request first
+  local title = history.mask(response.title or "")
+  local same = vim.tbl_filter(function(entry)
+    return entry.title == title
+  end, entries)
+  vim.list_extend(same, vim.tbl_filter(function(entry)
+    return entry.title ~= title
+  end, entries))
+  vim.ui.select(same, {
+    prompt = "Compare with",
+    format_item = function(entry)
+      return ("%s  %-26s %s"):format(os.date("%d %b %H:%M:%S", entry.at), entry.response.error and "failed" or window.status_text(entry.response), entry.title)
+    end,
+  }, function(entry)
+    if not entry then
+      return
+    end
+    for i, one in ipairs({ entry.response, response }) do
+      vim.cmd(i == 1 and "tabnew" or "rightbelow vnew")
+      local buf = vim.api.nvim_get_current_buf()
+      vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "wipe", false
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, window.lines(one))
+      vim.bo[buf].modifiable = false
+      vim.wo.winbar = i == 1 and " " .. os.date("%d %b %H:%M:%S", entry.at) or " this response"
+      vim.keymap.set("n", "q", "<cmd>tabclose<cr>", { buffer = buf, nowait = true, desc = "Close" })
+      vim.cmd("diffthis")
     end
   end)
 end

@@ -31,6 +31,9 @@ return {
     dir = vim.fn.stdpath("config") .. "/lua", -- database.lua has the directory above: lazy.nvim wants one plugin each
     virtual = true,
     init = function()
+      vim.api.nvim_create_user_command("HttpImport", function(opts)
+        require("config.http.import").run(opts.args)
+      end, { nargs = "?", complete = "file", desc = "Requests from a Postman collection or OpenAPI file" })
       vim.api.nvim_create_user_command("JavaRefactor", function(opts)
         if opts.args == "undo" then
           require("config.java_refactor.preview").undo()
@@ -59,7 +62,7 @@ return {
     end,
     keys = {
       { "<leader>ja", call("http.endpoints", "list"), desc = "API endpoints" },
-      { "<leader>jh", call("http.endpoints", "open_request"), desc = "HTTP request for this endpoint", ft = "java" },
+      { "<leader>jh", call("http.endpoints", "open_request"), desc = "HTTP request for this endpoint", ft = { "java", "graphql", "proto" } },
       { "<leader>jf", "<cmd>JavaRefactor<cr>", desc = "Refactor this", ft = "java" },
       { "<leader>jg", call("spring_gutter", "go"), desc = "Go to linked bean, advice or listener", ft = "java" },
       { "<leader>jt", call("java_test_file", "go"), desc = "Go to the test or back, or create it", ft = "java" },

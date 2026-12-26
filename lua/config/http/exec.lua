@@ -146,6 +146,13 @@ local function config_of(request, body)
     table.insert(config, option("data-binary", "@" .. temporary))
   end
   table.insert(config, request.method == "HEAD" and "head" or option("request", request.method))
+  if request.digest then
+    vim.list_extend(config, { "digest", option("user", request.digest.user .. ":" .. request.digest.password) })
+  end
+  local proxy = vim.g.http_client_proxy
+  if proxy and proxy ~= "" and not M.is_local(request.url) then
+    table.insert(config, option("proxy", proxy)) -- else curl reads https_proxy and the like
+  end
   if not request.options["no-cookie-jar"] then
     vim.list_extend(config, { option("cookie", cookie_file()), option("cookie-jar", cookie_file()) })
   end
@@ -163,8 +170,11 @@ local function read_head(state)
     local lines = vim.split(head, "\r?\n")
     local status, reason = lines[1]:match("^%S+%s+(%d+)%s*(.*)$")
     state.pending = rest
+    -- a Digest login asks first, and gets a 401 that says how
+    local challenge = state.digest and status == "401" and not state.challenged
+    state.challenged = state.challenged or challenge
     if status and status:sub(1, 1) ~= "1" then
-      state.head_done = true
+      state.head_done = not challenge
       state.response.status, state.response.reason = status, reason
       state.response.headers = vim.list_slice(lines, 2)
     end
@@ -181,7 +191,7 @@ function M.run(request, body, on_part, on_done)
   local redirects = {}
 
   local function attempt(current, current_body)
-    local state = { pending = "", parts = {}, response = { headers = {}, body = "", redirects = redirects } }
+    local state = { pending = "", parts = {}, digest = current.digest ~= nil, response = { headers = {}, body = "", redirects = redirects } }
     local config, temporary = config_of(current, current_body)
     local cmd = { "curl", "--disable", "-sS", "-i", "-N", "-g", "--proto", "=http,https", "--suppress-connect-headers" }
     vim.list_extend(cmd, { "--connect-timeout", current.options["connection-timeout"] or "15" })
@@ -226,6 +236,9 @@ function M.run(request, body, on_part, on_done)
     }, vim.schedule_wrap(function(result)
       state.over = true
       state.watchdog.stop()
+      if not state.head_done and state.response.status then
+        table.insert(state.parts, state.pending) -- the 401 was the answer
+      end
       if temporary then
         os.remove(temporary)
       end
@@ -264,7 +277,7 @@ function M.run(request, body, on_part, on_done)
         return on_done(response)
       end
       if authority(target) ~= authority(current.url) then
-        next_request.tls, next_request.passphrase = nil, nil
+        next_request.tls, next_request.passphrase, next_request.digest = nil, nil, nil
       end
       next_request.headers = vim.tbl_filter(function(pair)
         local name = pair[1]:lower()

@@ -5,6 +5,8 @@ local M = {
   asked = {}, -- [name] = value the user typed
   globals = {}, -- [name] = value a script or a login set
   headers = {}, -- [name] = value scripts add to all requests
+  script_env = {}, -- [name] = value of {{$env.name}} scripts have seen
+  confirmed_env = {}, -- [host and names] = true: may get them
 }
 
 local SECRET = { "token", "password", "passphrase", "secret", "key", "credential", "jwt", "session", "authorization" }
@@ -53,7 +55,7 @@ function M.is_secret(name)
 end
 
 function M.forget()
-  M.asked, M.globals, M.headers = {}, {}, {}
+  M.asked, M.globals, M.headers, M.script_env, M.confirmed_env = {}, {}, {}, {}, {}
 end
 
 return M

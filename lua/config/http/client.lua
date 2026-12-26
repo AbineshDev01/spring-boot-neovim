@@ -41,7 +41,7 @@ local function known(ctx)
 end
 
 -- Runs scripts and keeps what they set; nil and a message when one is missing.
-local function run_scripts(ctx, scripts, request, body, response, variables)
+local function run_scripts(ctx, scripts, request, body, response, variables, index)
   local sources, common = {}, file.common(ctx.lines)
   common = common ~= "" and common .. "\n" or ""
   for _, one in ipairs(scripts) do
@@ -60,6 +60,8 @@ local function run_scripts(ctx, scripts, request, body, response, variables)
       environment = file.defined({}, ctx.env_dir, session.env(ctx.env_dir)),
       file = file.defined(ctx.lines, ctx.env_dir),
       headers = session.headers,
+      iteration = index or request.iteration,
+      templates = request.template_values,
       request = { method = request.method, url = request.url, headers = request.headers, body = body },
       response = response,
     }, callback)
@@ -183,11 +185,13 @@ local function secrets(ctx, env_values)
   return found
 end
 
--- Sends one request, in a coroutine. Returns "ok", "failed" or "cancelled".
-local function send(ctx, request, again)
+-- Sends one request, in a coroutine; with lists in it the one for their
+-- elements `index`. Returns "ok", "failed" or "cancelled", and how many
+-- requests the lists make.
+local function send(ctx, request, again, index)
   local variables = vim.deepcopy(ctx.overrides or {})
   if #request.before > 0 then
-    local result, problem = run_scripts(ctx, request.before, request, table.concat(request.body, "\n"), nil, variables)
+    local result, problem = run_scripts(ctx, request.before, request, table.concat(request.body, "\n"), nil, variables, index)
     problem = problem or result.error
     if problem then
       vim.notify(problem, vim.log.levels.ERROR)
@@ -195,34 +199,38 @@ local function send(ctx, request, again)
     end
     variables = vim.tbl_extend("force", variables, result.variables)
   end
-  local expanded, body = prepare.expand(ctx, request, variables)
+  local expanded, body = prepare.expand(ctx, request, variables, index)
   if not expanded then
     if body then
       vim.notify(body, vim.log.levels.WARN)
     end
     return "cancelled"
   end
-  expanded.batch, expanded.dir = ctx.batch, ctx.dir
+  expanded.batch, expanded.dir = ctx.batch or expanded.iterations > 1, ctx.dir
+  expanded.env_values = vim.tbl_extend("keep", expanded.env_values, session.script_env)
   local host = exec.authority(expanded.url)
   local from_env = table.concat(vim.fn.sort(vim.tbl_keys(expanded.env_values)), ", ")
   local asks = from_env ~= "" or not SAFE[expanded.method] and not expanded.reads
+  if from_env ~= "" and SAFE[expanded.method] and session.confirmed_env[host .. from_env] then
+    asks = false
+  end
   if asks and not exec.is_local(expanded.url) and not ctx.confirmed[host .. from_env] then
-    local with = from_env ~= "" and ("\nIt contains these environment variables of yours: %s"):format(from_env) or ""
+    local with = from_env ~= "" and ("\nIt may contain these environment variables of yours: %s"):format(from_env) or ""
     if vim.fn.confirm(("Send %s to %s?%s"):format(expanded.method, history.mask(expanded.url), with), "&Send\n&Cancel", 2) ~= 1 then
       return "cancelled"
     end
-    ctx.confirmed[host .. from_env] = true
+    ctx.confirmed[host .. from_env], session.confirmed_env[host .. from_env] = true, true
   end
   if cancel_current then
     cancel_current()
   end
-  local mark = ctx.mark or marks.result(ctx.buf, request.line)
+  local mark = ctx.mark
   mark(expanded.method == "WEBSOCKET" and "open" or "…", "Comment")
   local around = { title = expanded.method .. " " .. expanded.url, again = again }
   local cancel
   local function show(response, arriving)
     response.arriving = arriving
-    response.title, response.again, response.cancel = around.title, around.again, cancel
+    response.title, response.again, response.cancel, response.dir = around.title, around.again, cancel, ctx.dir
     window.show(response)
   end
   local watch = require("config.http.sql").watch(expanded.url)
@@ -270,7 +278,7 @@ local function send(ctx, request, again)
       end
     end
   end, 250)
-  return fine and "ok" or "failed"
+  return fine and "ok" or "failed", expanded.iterations
 end
 
 local function name_of(request)
@@ -281,8 +289,21 @@ end
 -- the names of the failed ones.
 local function perform(ctx, entry, again)
   if not entry.run then
-    local outcome = send(ctx, entry, again)
-    return outcome, outcome == "failed" and { name_of(entry) } or {}
+    local index, bad, mark = 0, 0, ctx.mark or marks.result(ctx.buf, entry.line)
+    local marked = vim.tbl_extend("force", ctx, { mark = mark })
+    while true do
+      local outcome, count = send(marked, entry, again, index)
+      index = index + 1
+      bad = bad + (outcome == "failed" and 1 or 0)
+      if outcome == "cancelled" then
+        return outcome, {}
+      elseif index >= count then
+        if count > 1 and not ctx.mark then
+          mark(bad == 0 and ("✔ all %d requests"):format(count) or ("✘ %d of %d requests failed"):format(bad, count), bad == 0 and "DiagnosticOk" or "DiagnosticError")
+        end
+        return bad == 0 and "ok" or "failed", bad > 0 and { name_of(entry) } or {}
+      end
+    end
   end
   local list, problem = include.resolve(ctx, entry, known(ctx))
   if not list then

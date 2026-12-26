@@ -171,44 +171,49 @@ function M.host(root, uri, callback)
   end)
 end
 
--- Shows the request of `endpoint`, added to its file unless it is there.
-local function open_request(root, endpoint)
-  local function open(address, chains)
-    local path = root .. "/http/" .. endpoint.handler:match("^[^.]+") .. ".http"
-    vim.cmd("edit " .. vim.fn.fnameescape(path))
-    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-    local title, at = "### " .. endpoint.handler, nil
-    local method = endpoint.methods[1] or ""
-    for i, line in ipairs(lines) do
-      -- the same method may be mapped to several paths
-      if line == title and (lines[i + 1] or ""):find(method, 1, true) then
-        at = i
-      end
+--- Shows the request with the title `title` in <root>/http/<stem>.http, added
+--- by `make(done)` unless it is there; `address` is the @host of a new file.
+function M.add(root, stem, title, method, address, make)
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/http/" .. stem .. ".http"))
+  local buf = vim.api.nvim_get_current_buf()
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local at
+  title = "### " .. title
+  for i, line in ipairs(lines) do
+    -- the same method may be mapped to several paths
+    if line == title and (lines[i + 1] or ""):find(method, 1, true) then
+      at = i
     end
-    local function show()
-      vim.api.nvim_win_set_cursor(0, { at + 1, 0 })
-      vim.notify("<CR> sends this request")
-    end
-    if at then
-      return show()
-    end
-    with_files(endpoint, function()
-      local new = M.request(endpoint, chains)
-      if #lines == 1 and lines[1] == "" then
-        lines = { "@host = " .. address }
-        vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
-      end
-      while #lines > 0 and lines[#lines]:find("^%s*$") do
-        table.remove(lines)
-      end
-      at = #lines + 2
-      vim.api.nvim_buf_set_lines(0, #lines, -1, false, vim.list_extend({ "" }, new))
-      show()
-    end)
   end
+  local function show()
+    vim.api.nvim_win_set_cursor(0, { at + 1, 0 })
+    vim.notify("<CR> sends this request")
+  end
+  if at then
+    return show()
+  end
+  make(function(new)
+    if #lines == 1 and lines[1] == "" then
+      lines = address and { "@host = " .. address } or {}
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    end
+    while #lines > 0 and lines[#lines]:find("^%s*$") do
+      table.remove(lines)
+    end
+    at = #lines + (#lines > 0 and 2 or 1)
+    vim.api.nvim_buf_set_lines(buf, #lines, -1, false, vim.list_extend(#lines > 0 and { "" } or {}, new))
+    show()
+  end)
+end
+
+local function open_request(root, endpoint)
   require("config.http.security").read(root, function(chains)
     M.host(root, endpoint.location.uri, function(address)
-      open(address, chains)
+      M.add(root, endpoint.handler:match("^[^.]+"), endpoint.handler, endpoint.methods[1] or "", address, function(done)
+        with_files(endpoint, function()
+          done(M.request(endpoint, chains))
+        end)
+      end)
     end)
   end)
 end
@@ -227,12 +232,39 @@ function M.list()
   end)
 end
 
+local function has_mappings(buf)
+  local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+  return vim.iter({ "Request", "Get", "Post", "Put", "Patch", "Delete" }):any(function(kind)
+    return text:find("@" .. kind .. "Mapping", 1, true) ~= nil
+  end)
+end
+
 --- Opens the request of the handler method at the cursor, or of one picked
 --- from this file or, outside of a controller, from the project.
 function M.open_request()
   local root, buf = lsp.project_root(), vim.api.nvim_get_current_buf()
   local row = vim.api.nvim_win_get_cursor(0)[1] - 1
   local java = vim.bo[buf].filetype == "java"
+  local handlers = require("config.http.handlers")
+  local others = handlers.entries(root, buf)
+  local near = handlers.here(others)
+  if #near == 1 then
+    return handlers.open(root, near[1])
+  elseif #near > 1 or #others > 0 and not (java and has_mappings(buf)) then
+    return vim.ui.select(#near > 0 and near or others, {
+      prompt = "Request for",
+      format_item = function(entry)
+        return entry.label
+      end,
+    }, function(entry)
+      if entry then
+        handlers.open(root, entry)
+      end
+    end)
+  elseif not java then
+    vim.notify("Nothing to send a request to in this file", vim.log.levels.INFO)
+    return
+  end
   local params = java and { textDocument = vim.lsp.util.make_text_document_params(buf) } or {}
   fetch(root, params, function(endpoints)
     if #endpoints == 0 and java then

@@ -14,7 +14,11 @@ const quiet = () => {
   clearTimeout(timer);
   if (options.quiet && !queue.length) timer = setTimeout(() => socket.close(1000), options.quiet);
 };
-const send = text => { socket.send(text); say('sent', text); };
+const send = text => {
+  // STOMP frames end with a zero byte, and with an empty line when they have no body
+  socket.send(options.stomp ? text + (/\n\n/.test(text) ? '' : '\n\n') + '\0' : text);
+  say('sent', text);
+};
 const next = () => {
   while (queue.length && got >= queue[0].wait) { got -= queue[0].wait; send(queue.shift().text); }
   quiet();
@@ -32,6 +36,9 @@ const start = () => {
       if (type === 'ping') return socket.send('{"type":"pong"}');
       say('got', e.data);
       if (type === 'complete' || type === 'error') return socket.close(1000);
+    } else if (options.stomp) {
+      if (!e.data.trim()) return; // a heartbeat
+      say('got', e.data.replace(/\0\s*$/, ''));
     } else say('got', e.data);
     got++; next();
   };
@@ -153,6 +160,9 @@ function M.run(request, messages, on_part, on_done)
     messages = messages,
     quiet = request.batch and 1000 or 0,
     graphql = request.graphql or false,
+    stomp = vim.iter(protocols):any(function(name)
+      return name:lower():find("stomp", 1, true) ~= nil
+    end),
   }) .. "\n")
   response.send = function(text)
     if not over then

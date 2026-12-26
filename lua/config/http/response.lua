@@ -28,21 +28,44 @@ local function size(bytes)
   return bytes < 1024 and bytes .. " B" or ("%.1f KB"):format(bytes / 1024)
 end
 
+-- The lines of a body, formatted, and their syntax.
+local function body_lines(response)
+  local kind = exec.header(response.headers, "content-type") or ""
+  local body = response.body or ""
+  if body:find("%z") then
+    return { ("Binary content (%s, %s); s saves it"):format(kind, size(#body)) }, "text"
+  end
+  local json = not response.arriving and #body < 2000000 and require("config.http.json").format(body)
+  local syntax = json and "json" or kind:find("html") and "html" or kind:find("xml") and "xml" or "text"
+  return json or vim.split((body:gsub("\r\n", "\n"):gsub("\n$", "")), "\n"), syntax
+end
+
+--- The status, headers and formatted body, for comparing.
+function M.lines(response)
+  local lines = { response.error or M.status_text(response) or "" }
+  vim.list_extend(vim.list_extend(lines, response.headers), { "" })
+  return vim.list_extend(lines, (body_lines(response)))
+end
+
+local function filtered(body, path)
+  local found, problem = require("config.http.jsonpath").query(body, path)
+  if not found then
+    return { "Filter " .. path .. ": " .. problem }, "text"
+  elseif #found == 0 then
+    return { "Nothing matches " .. path }, "text"
+  end
+  local text = #found == 1 and found[1] or "[" .. table.concat(found, ",") .. "]"
+  return require("config.http.json").format(text) or vim.split(text, "\n"), "json"
+end
+
 local function content()
-  if shown.show_headers then
+  if shown.filter and not shown.show_headers and not shown.arriving then
+    return filtered(shown.body or "", shown.filter)
+  elseif shown.show_headers then
     local lines = vim.deepcopy(shown.redirects or {})
     return vim.list_extend(vim.list_extend(lines, { M.status_text(shown) or "" }), shown.headers), "text"
   end
-  local kind = exec.header(shown.headers, "content-type") or ""
-  local body = shown.body or ""
-  local lines, syntax
-  if body:find("%z") then
-    lines, syntax = { ("Binary content (%s, %s); s saves it"):format(kind, size(#body)) }, "text"
-  else
-    local json = not shown.arriving and #body < 2000000 and require("config.http.json").format(body)
-    lines = json or vim.split((body:gsub("\r\n", "\n"):gsub("\n$", "")), "\n")
-    syntax = json and "json" or kind:find("html") and "html" or kind:find("xml") and "xml" or "text"
-  end
+  local lines, syntax = body_lines(shown)
   if shown.error and not shown.cancelled then
     lines = vim.list_extend(vim.list_extend(vim.split(shown.error, "\n"), { "" }), lines)
   end
@@ -72,8 +95,11 @@ local function winbar()
   if shown.summary then
     table.insert(info, shown.summary)
   end
+  if shown.filter then
+    table.insert(info, "only " .. shown.filter)
+  end
   local title = M.status_text(shown) or shown.error and "Failed" or shown.title or ""
-  return ("%%#%s# %s %%* %s  %%=%%#Comment#%sH %s  s save  r again  q close "):format(
+  return ("%%#%s# %s %%* %s  %%=%%#Comment#%sH %s  F filter  d compare  s save  r again  q close "):format(
     group,
     title:gsub("%%", "%%%%"),
     table.concat(info, ", "):gsub("%%", "%%%%"),
@@ -154,6 +180,17 @@ local function ensure_window()
         end
       end,
       s = save,
+      F = function()
+        vim.ui.input({ prompt = "JSONPath (empty: all): ", default = shown.filter or "$." }, function(path)
+          if path then
+            shown.filter = path ~= "" and path ~= "$" and path ~= "$." and path or nil
+            render()
+          end
+        end)
+      end,
+      d = function()
+        require("config.http.actions").compare(shown)
+      end,
     }
     for key, action in pairs(maps) do
       vim.keymap.set("n", key, action, { buffer = buffer, nowait = true, silent = true })
@@ -171,6 +208,10 @@ end
 function M.show(response)
   if response ~= shown then
     ensure_window()
+    -- the same request again keeps its filter
+    if response.filter == nil and response.title ~= nil and response.title == shown.title then
+      response.filter = shown.filter
+    end
   end
   shown = response
   render()

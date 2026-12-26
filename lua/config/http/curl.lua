@@ -88,7 +88,7 @@ function M.parse(command)
       return vim.startswith(header:lower(), name .. ":")
     end)
   end
-  local json = false
+  local json, digest, user = false, false, nil
   local function apply(name, value)
     if name == "request" then
       method = value
@@ -110,7 +110,7 @@ function M.parse(command)
     elseif name == "form" or name == "form-string" then
       table.insert(form, value)
     elseif name == "user" then
-      table.insert(headers, "Authorization: Basic " .. value:gsub(":", " ", 1))
+      user = value:gsub(":", " ", 1)
     elseif name == "cookie" then
       table.insert(headers, "Cookie: " .. value)
     elseif name == "user-agent" then
@@ -119,6 +119,8 @@ function M.parse(command)
       table.insert(headers, "Referer: " .. value)
     elseif name == "head" then
       method = "HEAD"
+    elseif name == "digest" then
+      digest = true
     elseif name == "get" then
       as_query = true
     elseif name == "upload-file" then
@@ -156,6 +158,9 @@ function M.parse(command)
       url = url or item
     end
     i = i + 1
+  end
+  if user then
+    table.insert(headers, "Authorization: " .. (digest and "Digest " or "Basic ") .. user)
   end
   if not url then
     return nil, "This curl command has no address"
@@ -214,6 +219,9 @@ function M.command(request, body)
   for _, pair in ipairs(request.headers) do
     has_type = has_type or pair[1]:lower() == "content-type"
     table.insert(parts, "-H " .. quote(pair[1] .. (pair[2] == "" and ";" or ": " .. pair[2])))
+  end
+  if request.digest then
+    table.insert(parts, "--digest -u " .. quote(request.digest.user .. ":" .. request.digest.password))
   end
   if body and body ~= "" then
     if not has_type then

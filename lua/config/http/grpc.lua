@@ -129,6 +129,9 @@ function M.run(request, body, on_part, on_done)
         vim.list_extend(cmd, { "-H", ("%s: ${HTTP_CLIENT_VALUE_%d}"):format(pair[1], i) })
       end
     end
+    if vim.g.http_client_proxy and not exec.is_local(request.url) then
+      env.HTTPS_PROXY = vim.g.http_client_proxy
+    end
     vim.list_extend(cmd, extra)
     if method then
       vim.list_extend(cmd, { "-emit-defaults", "-d", "@", address, method })

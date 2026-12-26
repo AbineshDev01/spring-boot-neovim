@@ -118,7 +118,11 @@ function M:get_completions(ctx, callback)
     local closed = ctx.line:sub(column + 1):find("^%s*}}") and "" or "}}"
     local names = require("config.http.actions").variable_names(buf)
     table.sort(names)
-    for _, name in ipairs(vim.list_extend(names, DYNAMIC)) do
+    vim.list_extend(names, DYNAMIC)
+    for _, name in ipairs(require("config.http.faker").names()) do
+      table.insert(names, "$random." .. name)
+    end
+    for _, name in ipairs(names) do
       table.insert(entries, { label = name, text = name .. closed, kind = KIND.Variable })
     end
   elseif place.kind == "path" then

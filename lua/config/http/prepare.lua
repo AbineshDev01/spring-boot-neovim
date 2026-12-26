@@ -163,6 +163,9 @@ function ask(ctx, missing)
       if not ok then
         return nil, problem
       end
+    elseif name:find("^%$random%.") or name:find("[%[]") or name:find("..", 1, true) then
+      return nil, name:find("^%$random%.") and ("{{%s}} is not known; <C-Space> after {{$random. lists what is"):format(name)
+        or ("Nothing matches {{%s}}"):format(name)
     else
       local value
       if session.is_secret(name) then
@@ -221,27 +224,22 @@ end
 
 --- The request with everything filled in, and its body: bytes, or a list of
 --- messages for a WebSocket. nil when cancelled, plus a message when something
---- is wrong. Runs in a coroutine.
-function M.expand(ctx, request, variables)
+--- is wrong. Variables that are lists give their element `index`, from 0;
+--- `iterations` of the request says how many there are. Runs in a coroutine.
+function M.expand(ctx, request, variables, index)
   while true do
+    local loop = { index = index or 0, sizes = {}, values = {} }
     local missing = {}
     local env, env_values = session.env(ctx.env_dir), {}
     local known = vim.tbl_extend("force", session.asked, session.globals, variables or {}, oauth.tokens(ctx.env_dir, env))
-    local get = file.variables(ctx.lines, ctx.env_dir, env, known, env_values)
+    local get = file.variables(ctx.lines, ctx.env_dir, env, known, env_values, loop)
     local expanded = vim.deepcopy(request)
-    expanded.tls = file.tls(ctx.env_dir, env)
-    if expanded.tls and expanded.tls.hasCertificatePassphrase then
-      expanded.passphrase = file.expand("{{certificate-passphrase}}", get, missing)
-    end
     for name, value in vim.spairs(session.headers) do
       if not vim.iter(expanded.headers):any(function(pair)
         return pair[1]:lower() == name:lower()
       end) then
         table.insert(expanded.headers, { name, value })
       end
-    end
-    if expanded.save then
-      expanded.save.path = file.expand(expanded.save.path, get, missing)
     end
     expanded.env_values = env_values
     expanded.url = file.expand(request.url, get, missing)
@@ -251,6 +249,10 @@ function M.expand(ctx, request, variables)
       local user, password = pair[2]:match("^[Bb]asic%s+(%S+)%s+(.+)$")
       if pair[1]:lower() == "authorization" and user and #missing == 0 then
         pair[2] = "Basic " .. vim.base64.encode(user .. ":" .. password)
+      end
+      user, password = pair[2]:match("^[Dd]igest%s+([^%s=]+)%s+(.+)$")
+      if pair[1]:lower() == "authorization" and user and not password:find('="', 1, true) then
+        expanded.digest = { user = user, password = password }
       end
       if pair[1]:lower() == "content-type" and pair[2]:lower():find("^multipart/") then
         expanded.multipart = true
@@ -262,6 +264,25 @@ function M.expand(ctx, request, variables)
     else
       body, problem = body_of(request.body, expanded.multipart, ctx.dir, get, missing)
     end
+    expanded.tls = file.tls(ctx.env_dir, env)
+    if expanded.tls and expanded.tls.hasCertificatePassphrase then
+      expanded.passphrase = file.expand("{{certificate-passphrase}}", get, missing)
+    end
+    if expanded.save then
+      expanded.save.path = file.expand(expanded.save.path, get, missing)
+    end
+    if expanded.digest then
+      expanded.headers = vim.tbl_filter(function(pair)
+        return pair[1]:lower() ~= "authorization"
+      end, expanded.headers)
+    end
+    local sizes = vim.fn.sort(loop.sizes, "n")
+    if sizes[1] == 0 then
+      return nil, "A list in this request is empty, so there is nothing to send"
+    elseif sizes[1] and sizes[1] ~= sizes[#sizes] and loop.index == 0 then
+      vim.notify(("The lists in this request differ in length: the first %d elements are sent"):format(sizes[1]), vim.log.levels.WARN)
+    end
+    expanded.iterations, expanded.iteration, expanded.template_values = sizes[1] or 1, loop.index, loop.values
     if not body then
       return nil, problem
     elseif #missing == 0 then

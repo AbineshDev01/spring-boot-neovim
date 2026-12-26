@@ -2,6 +2,7 @@
 -- Node. They get JSON and return JSON: no files, no processes. The JavaScript
 -- files they import are read here, before they run.
 
+local dynamic = require("config.http.dynamic")
 local file = require("config.http.file")
 
 local M = {}
@@ -21,9 +22,9 @@ local API = [=[
   const out = { globals: {}, cleared: [], variables: {}, tests: [], logs: [] };
   const text = v => typeof v === 'string' ? v : v instanceof Error ? String(v) : JSON.stringify(v);
   const globals = Object.assign({}, input.globals);
-  const store = (from, changed) => ({
+  const store = (from, changed, typed) => ({
     get: n => n in from ? from[n] : null,
-    set: (n, v) => { from[n] = v; changed[n] = typeof v === 'string' ? v : JSON.stringify(v); },
+    set: (n, v) => { from[n] = v; changed[n] = typed || typeof v === 'string' ? v : JSON.stringify(v); },
     isEmpty: () => Object.keys(from).length === 0,
     clear: n => { delete from[n]; delete changed[n]; out.cleared.push(n); },
     clearAll: () => { for (const n of Object.keys(from)) { delete from[n]; delete changed[n]; out.cleared.push(n); } },
@@ -123,7 +124,7 @@ local API = [=[
     url: { getRaw: () => input.request.url, tryGetSubstituted: () => input.request.url },
     body: { getRaw: () => input.request.body, tryGetSubstituted: () => input.request.body },
     headers: { all: () => input.request.headers.map(h => ({ name: h[0], getRawValue: () => h[1] })), findByName: headers(input.request.headers).findByName },
-    variables: store(variables, out.variables),
+    variables: store(variables, out.variables, true),
     environment: { get: n => n in input.environment ? input.environment[n] : null },
   };
   client.global.headers = {
@@ -132,7 +133,28 @@ local API = [=[
     clearAll: () => { for (const n of Object.keys(allHeaders)) delete allHeaders[n]; },
   };
   client.variables = { global: client.global, request: request.variables, environment: request.environment, file: store(Object.assign({}, input.file), {}) };
-  request.iteration = () => 0;
+  request.iteration = () => input.iteration;
+  request.templateValue = i => input.templates[i] ?? null;
+  const between = (low, high) => low + Math.random() * (high - low);
+  const letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const some = from => (n = 10) => Array.from({ length: n }, () => from[Math.floor(between(0, from.length))]).join('');
+  const $random = {
+    integer: (low = 0, high = 1000) => Math.floor(between(low, high)), float: (low = 0, high = 1000) => between(low, high),
+    alphabetic: some(letters), alphanumeric: some(letters + '0123456789_'), hexadecimal: some('0123456789abcdef'),
+    get uuid() { return crypto.randomUUID(); },
+  };
+  // made-up names and the like come prepared: see `made_up`
+  for (const [path, values] of Object.entries(input.random)) {
+    const next = () => { values.push(values.shift()); return values[values.length - 1]; };
+    const [, names, args] = /^([\w.]+)(\(.*)?$/.exec(path);
+    const keys = names.split('.'), last = keys.pop();
+    let at = $random;
+    for (const key of keys) at = at[key] ??= {};
+    if (args) {
+      const known = at[last] ??= Object.assign((...a) => (known.of[JSON.stringify(a)] || (() => null))(), { of: {} });
+      try { known.of[JSON.stringify(new Function('return [' + args.slice(1, -1) + ']')())] = next; } catch (e) { }
+    } else if (!(last in at)) Object.defineProperty(at, last, { get: next });
+  }
   let response;
   if (input.response) {
     const type = headers(input.response.headers).valueOf('content-type') || '';
@@ -148,6 +170,9 @@ local API = [=[
     client, request, response, jsonPath, console, crypto, URL, URLSearchParams,
     btoa: text => recode(text, 'latin1', 'base64'),
     atob: text => recode(text, 'base64', 'latin1'),
+    $random, $env: input.env, get $uuid() { return crypto.randomUUID(); },
+    $timestamp: Math.floor(Date.now() / 1000), $isoTimestamp: new Date().toISOString().replace(/\.\d+/, ''),
+    $randomInt: $random.integer(0, 1001),
     structuredClone: value => JSON.parse(JSON.stringify(value)),
   });
   globalThis.window = globalThis;
@@ -292,6 +317,28 @@ local function object(values)
   return next(values) and values or vim.empty_dict()
 end
 
+-- Values for the `$random.name.fullName` in `sources`, and those of the
+-- `$env.NAME`: a script itself has no access to either.
+local function made_up(sources)
+  local random, env = {}, {}
+  for _, source in pairs(sources) do
+    for path, after in source:gmatch("%$random%.([%w.]+)()") do
+      local arguments = source:match("^%([^()]*%)", after) or ""
+      local values = {}
+      for i = 1, 30 do
+        values[i] = dynamic.value("$random." .. path .. arguments, "/", {})
+      end
+      if path:find("%.") and #values > 0 then
+        random[path .. (arguments ~= "()" and arguments or "")] = values
+      end
+    end
+    for name in source:gmatch("%$env%.([%a_][%w_]*)") do
+      env[name] = vim.env[name]
+    end
+  end
+  return random, env
+end
+
 --- Runs `sources`, which import relative to `data.dir`. data: { dir, globals, variables, environment, request, response }.
 --- `callback(result)`: { globals, cleared, variables, tests, logs, error }.
 function M.run(sources, data, callback)
@@ -323,6 +370,10 @@ function M.run(sources, data, callback)
       read_imports("script " .. i, source, data.dir, input.files, input.links)
     end
   end
+  local random, env = made_up(vim.list_extend(vim.tbl_values(input.files or {}), sources))
+  input.random, input.env = object(random), object(env)
+  input.iteration, input.templates = data.iteration or 0, data.templates or {}
+  require("config.http.session").script_env = vim.tbl_extend("force", require("config.http.session").script_env, env)
   sandbox(function(switch)
     local cmd = { "node", "--no-warnings", "--experimental-vm-modules" }
     if switch ~= "" then
