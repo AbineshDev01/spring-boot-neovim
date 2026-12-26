@@ -3,10 +3,30 @@
 
 local M = {}
 
+-- {{name}}, {{$random.integer(1, 5)}}
+local VARIABLE = "{{%s*(%$?[%w_.-]+%(?[%d%s.,-]*%)?)%s*}}"
 local METHODS = { GET = true, POST = true, PUT = true, PATCH = true, DELETE = true, HEAD = true, OPTIONS = true, TRACE = true }
 
+-- Reads a script at line `i`: `mark {% … %}`, over several lines, or
+-- `mark path.js`. Returns { text } or { path }, and the line after it.
+local function read_script(lines, i, last, mark)
+  local rest = lines[i]:match("^" .. mark .. "%s+(.*)$")
+  if not rest:find("^{%%") then
+    return rest:find("%.m?js%s*$") and { path = vim.trim(rest) } or nil, i + 1
+  end
+  local text = { (rest:gsub("^{%%", "")) }
+  while not text[#text]:find("%%}%s*$") and i < last do
+    i = i + 1
+    table.insert(text, lines[i])
+  end
+  text[#text] = text[#text]:gsub("%%}%s*$", "")
+  return { text = table.concat(text, "\n") }, i + 1
+end
+
 --- The request the line `at` belongs to: { name, method, url, headers =
---- { { name, value } }, body = lines, first, last }, or nil and what is wrong.
+--- { { name, value } }, body = lines, options = { ["no-redirect"] = true, … },
+--- before, after = scripts, save = { path, overwrite }, line, first, last }, or
+--- nil and what is wrong.
 function M.request_at(lines, at)
   local first, last = 1, #lines
   for i = at, 1, -1 do
@@ -21,13 +41,23 @@ function M.request_at(lines, at)
       break
     end
   end
-  local request = { headers = {}, body = {}, first = first, last = last }
+  local request = { headers = {}, body = {}, options = {}, before = {}, after = {}, first = first, last = last }
   request.name = vim.trim((lines[first]:match("^###(.*)$") or ""))
   local i = first
   while i <= last do
     local line = lines[i]
     if line:find("^%s*$") or line:find("^#") or line:find("^//") or line:find("^@") then
+      local option, value = line:match("^[#/]+%s*@([%w-]+)%s*(.-)%s*$")
+      if option == "name" then
+        request.name = value
+      elseif option then
+        request.options[option] = value ~= "" and value or true
+      end
       i = i + 1
+    elseif line:find("^<%s") then
+      local script
+      script, i = read_script(lines, i, last, "<")
+      table.insert(request.before, script)
     else
       break
     end
@@ -58,18 +88,45 @@ function M.request_at(lines, at)
     end
     i = i + 1
   end
-  for j = i + 1, last do
-    -- what IntelliJ runs or saves after the response is not part of the body
-    if lines[j]:find("^> ") or lines[j]:find("^>> ") or lines[j]:find("^<> ") then
-      request.handler = table.concat(vim.list_slice(lines, j, last), "\n")
-      break
+  local j, tail = i + 1, false
+  while j <= last do
+    local line = lines[j]
+    -- what runs, or is saved, after the response is not part of the body
+    if line:find("^>%s+{%%") or line:find("^>%s+%S+%.m?js%s*$") then
+      local script
+      script, j = read_script(lines, j, last, ">")
+      table.insert(request.after, script)
+      tail = true
+    elseif line:find("^>>!?%s+%S") then
+      local overwrite, path = line:match("^>>(!?)%s+(.-)%s*$")
+      request.save, tail, j = { path = path, overwrite = overwrite == "!" }, true, j + 1
+    elseif line:find("^<> ") then
+      tail, j = true, j + 1
+    else
+      if not tail then
+        table.insert(request.body, line)
+      end
+      j = j + 1
     end
-    table.insert(request.body, lines[j])
   end
   while #request.body > 0 and request.body[#request.body]:find("^%s*$") do
     table.remove(request.body)
   end
   return request
+end
+
+--- All requests of a file, in order.
+function M.requests(lines)
+  local found = {}
+  for i, line in ipairs(lines) do
+    if i == 1 or line:find("^###") then
+      local request = M.request_at(lines, i)
+      if request then
+        table.insert(found, request)
+      end
+    end
+  end
+  return found
 end
 
 -- The variables of the environment `name` in the files next to `dir` or above.
@@ -102,9 +159,52 @@ function M.environments(dir)
   return vim.fn.sort(vim.tbl_keys(names))
 end
 
---- What {{name}} stands for in a file: a function returning nil for unknown
---- names. `asked` holds values the user typed.
-function M.variables(lines, dir, env, asked)
+local LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+local function random_text(from, length)
+  local out = {}
+  for i = 1, math.min(tonumber(length) or 10, 10000) do
+    local at = math.random(#from)
+    out[i] = from:sub(at, at)
+  end
+  return table.concat(out)
+end
+
+-- The value of one of IntelliJ's dynamic variables, or nil.
+local function dynamic(name)
+  math.randomseed(vim.uv.hrtime() % 2 ^ 31)
+  local what, arguments = name:match("^%$random%.(%a+)%(?([^)]*)%)?$")
+  local first, second = (arguments or ""):match("^%s*(-?[%d.]*)%s*,?%s*(-?[%d.]*)")
+  if name == "$uuid" or what == "uuid" then
+    return (("xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx"):gsub("x", function()
+      return ("%x"):format(math.random(0, 15))
+    end))
+  elseif name == "$timestamp" then
+    return tostring(os.time())
+  elseif name == "$isoTimestamp" then
+    return os.date("!%Y-%m-%dT%H:%M:%SZ")
+  elseif name == "$randomInt" then
+    return tostring(math.random(0, 1000))
+  elseif what == "integer" or what == "float" then
+    local low, high = tonumber(first) or 0, tonumber(second) or 1000
+    if low >= high then
+      return nil
+    end
+    -- the upper end is not included, as in IntelliJ
+    return what == "float" and tostring(low + math.random() * (high - low)) or tostring(math.random(low, high - 1))
+  elseif what == "alphabetic" then
+    return random_text(LETTERS, first)
+  elseif what == "alphanumeric" then
+    return random_text(LETTERS .. "0123456789_", first)
+  elseif what == "hexadecimal" then
+    return random_text("0123456789abcdef", first)
+  elseif what == "email" then
+    return random_text(LETTERS:sub(1, 26), 8) .. "@example.com"
+  end
+end
+
+--- The variables a file and its environment `env` define.
+function M.defined(lines, dir, env)
   local values = env and environment(dir, env) or {}
   for _, line in ipairs(lines) do
     local name, value = line:match("^@([%w_.-]+)%s*=%s*(.-)%s*$")
@@ -112,28 +212,23 @@ function M.variables(lines, dir, env, asked)
       values[name] = value
     end
   end
+  return values
+end
+
+--- What {{name}} stands for in a file: a function returning nil for unknown
+--- names. `asked` holds values the user typed or a script set; they win.
+function M.variables(lines, dir, env, asked)
+  local values = M.defined(lines, dir, env)
   local function get(name, depth)
     local value = asked[name]
     if value == nil then
       value = values[name]
     end
     if value == nil then
-      if name == "$uuid" or name == "$random.uuid" then
-        math.randomseed(vim.uv.hrtime())
-        return (("xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx"):gsub("x", function()
-          return ("%x"):format(math.random(0, 15))
-        end))
-      elseif name == "$timestamp" then
-        return tostring(os.time())
-      elseif name == "$isoTimestamp" then
-        return os.date("!%Y-%m-%dT%H:%M:%SZ")
-      elseif name == "$randomInt" then
-        return tostring(math.random(0, 1000))
-      end
-      return nil
+      return dynamic(name)
     end
     -- variables may use others
-    return depth > 5 and tostring(value) or (tostring(value):gsub("{{%s*([%w_.$-]+)%s*}}", function(inner)
+    return depth > 5 and tostring(value) or (tostring(value):gsub(VARIABLE, function(inner)
       return get(inner, depth + 1)
     end))
   end
@@ -191,7 +286,7 @@ end
 
 --- Replaces the variables of `text`; unknown names are added to `missing`.
 function M.expand(text, get, missing)
-  return (text:gsub("{{%s*([%w_.$-]+)%s*}}", function(name)
+  return (text:gsub(VARIABLE, function(name)
     local value = get(name)
     if value == nil and not vim.tbl_contains(missing, name) then
       table.insert(missing, name)

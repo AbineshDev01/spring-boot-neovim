@@ -100,12 +100,42 @@ interface, move, ...) put the cursor on its name.
 
 `<leader>jh` writes the request to `http/<Controller>.http`, in the format of IntelliJ's HTTP client:
 URL, required parameters and a JSON body made from the request class. `{{token}}` and other unknown
-variables are asked for and never saved; `http-client.env.json` works too (`<leader>jv` picks the
-environment). Endpoints that your `SecurityFilterChain` or `@PreAuthorize` protects get the header for it, Basic
-or Bearer. After a login request, `{{token}}` is the token of its response and cookies are kept, both
-only until Neovim ends; for other fields add IntelliJ's
-`> {% client.global.set("name", response.body.field); %}`. Anything but reading from a remote server asks first. In the response, `H` shows the
-headers, `r` sends again, `s` saves the body.
+variables are asked for and never saved. Endpoints that your `SecurityFilterChain` or `@PreAuthorize`
+protects get the header for it, Basic or Bearer. After a login request, `{{token}}` is the token of its
+response and cookies are kept, both only until Neovim ends. Anything but reading from a remote server
+asks first.
+
+| In a `.http` file | |
+|---|---|
+| `<CR>` / `<leader>jA` | send this request / all of the file; the result appears next to each |
+| `]]` / `[[` | next / previous request |
+| `<leader>jH` | earlier responses |
+| `<leader>jv` | pick the environment of `http-client.env.json` |
+| `<leader>jy` / `<leader>ji` | copy the request as `curl` / insert a copied `curl` command |
+| `<leader>jF` | forget tokens, passwords, cookies and earlier responses |
+| in the response | `H` headers, `r` send again, `s` save, `x` stop a stream, `q` close |
+
+Streams show while they arrive. Methods, your endpoints, headers and variables are completed. Scripts work
+as in IntelliJ and need [Node.js](https://nodejs.org); they cannot reach files or the network:
+
+```http
+### Create
+# @timeout 10
+< {% request.variables.set("name", "Pen"); %}
+POST {{host}}/api/items
+Content-Type: application/json
+
+{ "name": "{{name}}", "amount": {{$random.integer(1, 10)}} }
+
+> {%
+  client.test("created", () => client.assert(response.status === 201));
+  client.global.set("id", response.body.id);
+%}
+>>! created.json
+```
+
+Other options are `# @no-redirect`, `# @no-cookie-jar` and `# @connection-timeout`. OAuth 2, GraphQL,
+WebSocket, gRPC and script imports are not supported.
 
 Turn SQL logging on with `<leader>jo` and each response says how many statements the request ran,
 and which ones repeat (N+1).

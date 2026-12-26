@@ -66,6 +66,13 @@ local ns, groups = vim.api.nvim_get_namespaces()["java-coverage"], {}
 for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })) do groups[mark[4].number_hl_group] = true end
 check(groups.JavaCovered and groups.JavaNotCovered, "and the class shows it", groups)
 
+vim.cmd("edit " .. T.root .. "/http/complete.http")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "GET http://localhost:1/" })
+local paths
+require("config.http.completion").new():get_completions({ bufnr = 0, cursor = { 1, 23 }, line = "GET http://localhost:1/" }, function(r) paths = r.items end)
+wait(function() return paths end, 15000)
+check(paths and #paths > 0 and paths[1].label:find("^/") and paths[1].textEdit.range.start.character == 22, "a .http file completes the endpoints", paths)
+vim.cmd("silent! bwipeout!")
 T.edit(src .. "OrderController.java")
 T.answers = { "Create" }
 T.keys(" jt")

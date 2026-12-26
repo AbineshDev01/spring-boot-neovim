@@ -75,6 +75,16 @@ return {
     },
   },
   {
+    "saghen/blink.cmp",
+    optional = true,
+    opts = {
+      sources = {
+        per_filetype = { http = { "http" } },
+        providers = { http = { name = "HTTP", module = "config.http.completion" } },
+      },
+    },
+  },
+  {
     "folke/which-key.nvim",
     optional = true,
     opts = { spec = { { "<leader>j", group = "java" } } },
