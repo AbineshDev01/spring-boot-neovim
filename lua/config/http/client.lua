@@ -228,6 +228,13 @@ local function send(request, body, again)
         response[key] = value
       end
       response.title = response.status .. " " .. (response.reason ~= "" and response.reason or M.reason(response.status))
+      if response.status == "401" then
+        response.notes = {
+          next(asked) and "Not logged in. If the token expired: <leader>jF in the request forgets it."
+            or "Not logged in. Add this header to the request: Authorization: Bearer {{token}}",
+          "",
+        }
+      end
       response.info = ("%d ms, %s"):format((tonumber(seconds) or 0) * 1000, size(#response.body))
     end
     render()
@@ -235,7 +242,8 @@ local function send(request, body, again)
     vim.defer_fn(function()
       local notes, summary = watch()
       if summary and response.again == again then
-        response.info, response.notes = response.info .. ", " .. summary, notes
+        response.info = response.info .. ", " .. summary
+        response.notes = vim.list_extend(response.notes or {}, notes)
         render()
       end
     end, 250)

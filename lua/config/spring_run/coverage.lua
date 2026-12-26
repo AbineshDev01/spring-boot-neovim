@@ -158,12 +158,22 @@ end
 --- Runs the tests of this file (or `all`) with coverage.
 function M.run(all)
   local path = vim.api.nvim_buf_get_name(0)
-  local target = all and require("config.spring_run.lsp").project_root() or path
-  ensure(function()
-    local dir = vim.fn.tempname()
-    vim.fn.mkdir(dir, "p")
-    active = { exec = dir .. "/jacoco.exec", infos = {} }
-    require("neotest").run.run(target)
+  local lsp = require("config.spring_run.lsp")
+  local target = all and lsp.project_root() or path
+  lsp.tests(function(classes)
+    -- without tests nothing would end the run, and the next one would be measured
+    if not vim.iter(classes):any(function(class)
+      return all or vim.uri_to_fname(class.file) == path
+    end) then
+      vim.notify("There are no tests in this " .. (all and "project" or "file"), vim.log.levels.INFO)
+      return
+    end
+    ensure(function()
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      active = { exec = dir .. "/jacoco.exec", infos = {} }
+      require("neotest").run.run(target)
+    end)
   end)
 end
 

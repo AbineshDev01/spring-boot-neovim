@@ -27,6 +27,7 @@ end
 local function run(ctx, label, method, params, done)
   local shown
   local function ask(notice)
+    vim.cmd("checktime") -- what git or another editor wrote comes first
     local err, result = lsp.await(PREFIX .. method, vim.tbl_extend("force", position(ctx), params), ctx.root)
     if err then
       return

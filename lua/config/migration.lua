@@ -50,13 +50,19 @@ local function directory(source_roots)
   return found and vim.fs.dirname(found) or resources .. "/db/migration"
 end
 
-local function show(source_roots, statements)
+local function show(source_roots, statements, liquibase)
+  if liquibase then
+    vim.cmd("enew")
+    vim.bo.filetype = "sql"
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, statements)
+    vim.notify("These statements are missing: put them into a Liquibase change set")
+    return
+  end
   local dir = directory(source_roots)
   local names = {}
   for name in vim.fs.dir(dir) do
     table.insert(names, name)
   end
-  vim.fn.mkdir(dir, "p")
   vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/" .. M.next_name(names)))
   local lines = {
     "-- Draft from the entities: read it before saving. Hibernate only adds; dropped or",
@@ -74,6 +80,14 @@ local function start(root, config)
   require("config.spring_run").compile(root, config, { quiet = true }, function(info, problems)
     if not info then
       return fail(problems and problems[1] or "the build failed")
+    end
+    local function has(jar)
+      return vim.iter(info.classPaths):any(function(path)
+        return vim.fs.basename(path):find("^" .. jar) ~= nil
+      end)
+    end
+    if not has("hibernate%-core") then
+      return fail("this application does not use JPA with Hibernate")
     end
     local target = vim.fn.tempname() .. ".sql"
     local once = vim.deepcopy(config)
@@ -94,11 +108,12 @@ local function start(root, config)
       end,
       on_exit = function()
         timer:stop()
+        timer:close()
         local written = vim.uv.fs_stat(target)
         local statements = written and vim.fn.readfile(target) or {}
         os.remove(target)
         if #statements > 0 then
-          show(info.sourceRoots, statements)
+          show(info.sourceRoots, statements, has("liquibase%-core"))
         elseif started then
           vim.notify("The database has everything the entities need")
         else
@@ -107,6 +122,7 @@ local function start(root, config)
       end,
     })
     if not proc then
+      timer:close()
       return fail("could not start java")
     end
     timer:start(TIMEOUT, 0, vim.schedule_wrap(function()

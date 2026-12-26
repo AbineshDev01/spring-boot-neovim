@@ -113,11 +113,12 @@ function M.render(root, changes, problems)
 end
 
 -- Saves a buffer the refactoring changed, without formatting the whole file.
-local function save(buf)
+local function save(buf, new)
   local autoformat = vim.b[buf].autoformat
   vim.b[buf].autoformat = false
   local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
-    vim.cmd("silent write!")
+    -- the file of a created or renamed class is there already, as it should be
+    vim.cmd(new and "silent write!" or "silent write")
   end)
   vim.b[buf].autoformat = autoformat
   if not ok then
@@ -140,7 +141,7 @@ local function saver(changes)
       if buf then
         vim.bo[buf].buflisted = listed[change.uri] or false
         if not dirty[change.uri] then
-          save(buf)
+          save(buf, change.created or change.from)
         end
       end
     end
@@ -168,6 +169,7 @@ end
 
 --- Takes the last refactoring back, unless its files changed since.
 function M.undo()
+  vim.cmd("checktime")
   local undone = last
   if not undone then
     vim.notify("No refactoring to undo", vim.log.levels.INFO)
@@ -201,7 +203,7 @@ function M.undo()
       local dirty = vim.bo[buf].modified
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, change.old)
       if not dirty then
-        save(buf)
+        save(buf, change.from)
       end
     end
   end

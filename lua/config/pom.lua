@@ -59,15 +59,19 @@ end
 --- The text of `lines` with the dependency added after the last one; nil when
 --- it is there already or the pom has no place for it.
 function M.insert(lines, item)
-  local depth, managed, last, open, indent = 0, false, nil, nil, "    "
+  local depth, last, open, indent = 0, nil, nil, "    "
   local unit = "    "
-  for i, line in ipairs(lines) do
-    if line:find("<dependencyManagement>") or line:find("<build>") or line:find("<profiles>") then
-      managed, depth = true, depth + 1
-    elseif line:find("</dependencyManagement>") or line:find("</build>") or line:find("</profiles>") then
-      depth = depth - 1
-      managed = depth > 0
-    elseif not managed then
+  -- comments and exclusions name artifacts that are not there; lines stay
+  local function blank(text)
+    return (text:gsub("[^\n]", ""))
+  end
+  local plain = table.concat(lines, "\n"):gsub("<!%-%-.-%-%->", blank):gsub("<exclusions>.-</exclusions>", blank)
+  for i, line in ipairs(vim.split(plain, "\n")) do
+    local before = depth
+    for _, tag in ipairs({ "dependencyManagement", "build", "profiles" }) do
+      depth = depth + select(2, line:gsub("<" .. tag .. ">", "")) - select(2, line:gsub("</" .. tag .. ">", ""))
+    end
+    if before == 0 and depth == 0 then
       if line:find("<artifactId>" .. vim.pesc(item.artifact) .. "</artifactId>", 1) then
         return nil, item.artifact .. " is in this pom already"
       elseif line:find("^%s*<dependencies>") then
