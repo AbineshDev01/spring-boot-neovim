@@ -70,6 +70,8 @@ local function with_files(endpoint, callback)
   next_one()
 end
 
+M.label = label
+
 local cache = {} -- [root] = { at, list }
 
 --- `callback(endpoints, root)` with those of the project of `buf`; none when

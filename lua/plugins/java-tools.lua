@@ -50,6 +50,12 @@ return {
         end,
         desc = "Refactor what is at the cursor",
       })
+      vim.api.nvim_create_user_command("SpringEndpoint", function(opts)
+        require("config.endpoint_jump").command(opts.args)
+      end, { nargs = "*", desc = "Go to the method that answers an address" })
+      vim.api.nvim_create_user_command("SpringEndpointPaths", call("endpoint_paths", "toggle"), { desc = "Show or hide the whole address at mappings" })
+      vim.api.nvim_create_user_command("SpringEndpointCallers", call("endpoint_callers", "show"), { desc = "Who calls the endpoint at the cursor" })
+      require("config.endpoint_paths").setup()
       require("config.spring_gutter").setup()
       require("config.spring_run.reload").setup()
       vim.filetype.add({ extension = { http = "http", rest = "http" } })
@@ -62,9 +68,11 @@ return {
     end,
     keys = {
       { "<leader>ja", call("http.endpoints", "list"), desc = "API endpoints" },
+      { "<leader>jE", "<cmd>SpringEndpoint<cr>", desc = "Go to the handler of a URL" },
+      { "<leader>jW", "<cmd>SpringEndpointCallers<cr>", desc = "Who calls this endpoint", ft = "java" },
       { "<leader>jh", call("http.endpoints", "open_request"), desc = "HTTP request for this endpoint", ft = { "java", "graphql", "proto" } },
       { "<leader>jf", "<cmd>JavaRefactor<cr>", desc = "Refactor this", ft = "java" },
-      { "<leader>jg", call("spring_gutter", "go"), desc = "Go to linked bean, advice or listener", ft = "java" },
+      { "<leader>jg", call("endpoint_jump", "go"), desc = "Go to linked bean, advice, listener or endpoint", ft = "java" },
       { "<leader>jt", call("java_test_file", "go"), desc = "Go to the test or back, or create it", ft = "java" },
       { "<leader>jo", call("spring_run.actuator", "open"), desc = "Running application: health, log levels" },
       { "<leader>jc", call("compose", "open"), desc = "Docker Compose services" },

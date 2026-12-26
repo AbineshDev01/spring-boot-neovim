@@ -65,6 +65,8 @@ verifies its checksum.
 | `<leader>jf` | refactor what is at the cursor: change signature, move, extract interface or superclass, pull up, push down, parameter object, invert boolean, and undo |
 | `<leader>jg` | follow the gutter icon of this line: bean ↔ injection, method ↔ advice, event ↔ listener |
 | `<leader>ja` | search all HTTP endpoints |
+| `<leader>jE` | paste a URL and go to the method that answers it; `<leader>jg` does it for a path in a Java string ([more](docs/endpoints.md)) |
+| `<leader>jW` | who calls this endpoint: tests, clients, `.http` files, front-end code ([more](docs/callers.md)) |
 | `<leader>jh` | open a ready request for this controller method; `<CR>` sends it |
 | `<leader>jo` | the running application: health, log levels, SQL logging, reload on save |
 | `<leader>jt` | go to the test of a class or back; creates the test if there is none |
