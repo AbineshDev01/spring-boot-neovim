@@ -7,6 +7,7 @@ local prompts = require("config.spring_run.prompts")
 local M = {}
 
 local asked = {} -- [name] = value the user typed; only kept until Neovim ends
+local cookies -- the file curl keeps them in; Neovim deletes it when it ends
 local envs = {} -- [directory] = environment picked there
 local running -- the curl process
 local response = { headers = {} } -- the last response, for the window
@@ -167,6 +168,23 @@ local function open_window()
   vim.wo[win].number, vim.wo[win].relativenumber, vim.wo[win].signcolumn = false, false, "no"
 end
 
+-- Keeps what later requests need: what the handler of the request sets, or
+-- else the token of a login.
+local function keep(request, answer)
+  local ok, body = pcall(vim.json.decode, answer.body or "", { luanil = { object = true, array = true } })
+  if not ok or tonumber(answer.status) >= 300 then
+    return
+  end
+  local found = request.handler and file.captures(request.handler, body) or {}
+  if not next(found) then
+    found = { token = file.login_token(request, body) }
+  end
+  for name, value in pairs(found) do
+    asked[name] = value
+    vim.notify(("{{%s}} is now the value from this response, until Neovim ends"):format(name))
+  end
+end
+
 -- -- Sending ---------------------------------------------------------------
 
 local function send(request, body, again)
@@ -176,6 +194,12 @@ local function send(request, body, again)
     has_type = has_type or pair[1]:lower() == "content-type"
     -- "Name;" is how curl sends a header without a value
     table.insert(config, option("header", pair[2] == "" and pair[1] .. ";" or pair[1] .. ": " .. pair[2]))
+  end
+  -- a login may answer with a session cookie
+  cookies = cookies or vim.fn.tempname()
+  vim.list_extend(config, { option("cookie", cookies), option("cookie-jar", cookies) })
+  if not vim.uv.fs_stat(cookies) then
+    vim.uv.fs_close(assert(vim.uv.fs_open(cookies, "w", 384)))
   end
   local temporary
   if #request.body > 0 then
@@ -228,10 +252,11 @@ local function send(request, body, again)
         response[key] = value
       end
       response.title = response.status .. " " .. (response.reason ~= "" and response.reason or M.reason(response.status))
+      keep(request, response)
       if response.status == "401" then
         response.notes = {
-          next(asked) and "Not logged in. If the token expired: <leader>jF in the request forgets it."
-            or "Not logged in. Add this header to the request: Authorization: Bearer {{token}}",
+          next(asked) and "Not logged in. Wrong or expired? <leader>jF in the request forgets the token or password."
+            or "Not logged in. Add a header: Authorization: Bearer {{token}} or Basic {{username}} {{password}}",
           "",
         }
       end
@@ -285,6 +310,11 @@ function M.send()
       expanded.url = file.expand(request.url, get, missing)
       for _, pair in ipairs(expanded.headers) do
         pair[2] = file.expand(pair[2], get, missing)
+        -- as in IntelliJ: "Basic user password" is encoded here
+        local user, password = pair[2]:match("^[Bb]asic%s+(%S+)%s+(.+)$")
+        if pair[1]:lower() == "authorization" and user and #missing == 0 then
+          pair[2] = "Basic " .. vim.base64.encode(user .. ":" .. password)
+        end
         if pair[1]:lower() == "content-type" and pair[2]:lower():find("^multipart/") then
           expanded.multipart = true
         end
@@ -358,7 +388,10 @@ end
 --- Forgets the values typed for variables, such as an expired token.
 function M.forget()
   asked = {}
-  vim.notify("Typed values are forgotten")
+  if cookies then
+    os.remove(cookies)
+  end
+  vim.notify("Tokens, passwords, cookies and other typed values are forgotten")
 end
 
 --- Keys of a .http buffer.

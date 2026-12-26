@@ -61,6 +61,7 @@ function M.request_at(lines, at)
   for j = i + 1, last do
     -- what IntelliJ runs or saves after the response is not part of the body
     if lines[j]:find("^> ") or lines[j]:find("^>> ") or lines[j]:find("^<> ") then
+      request.handler = table.concat(vim.list_slice(lines, j, last), "\n")
       break
     end
     table.insert(request.body, lines[j])
@@ -138,6 +139,53 @@ function M.variables(lines, dir, env, asked)
   end
   return function(name)
     return get(name, 0)
+  end
+end
+
+-- response.body.data.token -> the value in the decoded body
+local function lookup(body, path)
+  for key in path:gsub('%[["\']([^"\']+)["\']%]', ".%1"):gsub("%[(%d+)%]", ".%1"):gmatch("[^.]+") do
+    if type(body) ~= "table" then
+      return nil
+    end
+    body = body[key] or tonumber(key) and body[tonumber(key) + 1]
+  end
+  return (type(body) == "string" or type(body) == "number") and tostring(body) or nil
+end
+
+--- The variables a response handler sets: of IntelliJ's scripts only
+--- `client.global.set("name", response.body.path)` is understood.
+function M.captures(handler, body)
+  local found = {}
+  for name, path in handler:gmatch("client%.global%.set%(%s*[\"']([^\"']+)[\"']%s*,%s*response%.body([^,)]*)%)") do
+    found[name] = lookup(body, path)
+  end
+  return found
+end
+
+local TOKENS = { "access_token", "accessToken", "token", "jwt", "jwtToken", "id_token", "idToken" }
+
+--- The token in the answer to a login; nil when the request was none.
+function M.login_token(request, body)
+  local path = request.url:gsub("^%a+://[^/]*", ""):gsub("[?#].*$", ""):lower()
+  if request.method ~= "POST" or type(body) ~= "table" then
+    return nil
+  elseif not (path:find("login") or path:find("sign%-?in") or path:find("auth") or path:find("token")) then
+    return nil
+  end
+  -- { "token": … } or one level down: { "data": { "token": … } }
+  local places = { body }
+  for _, value in pairs(body) do
+    if type(value) == "table" then
+      table.insert(places, value)
+    end
+  end
+  for _, place in ipairs(places) do
+    for _, name in ipairs(TOKENS) do
+      if type(place[name]) == "string" and place[name] ~= "" then
+        return place[name]
+      end
+    end
   end
 end
 

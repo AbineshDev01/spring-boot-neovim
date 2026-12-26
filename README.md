@@ -103,7 +103,10 @@ interface, move, ...) put the cursor on its name.
 `<leader>jh` writes the request to `http/<Controller>.http`, in the format of IntelliJ's HTTP client:
 URL, required parameters and a JSON body made from the request class. `{{token}}` and other unknown
 variables are asked for and never saved; `http-client.env.json` works too (`<leader>jv` picks the
-environment). Anything but reading from a remote server asks first. In the response, `H` shows the
+environment). Endpoints that your `SecurityFilterChain` or `@PreAuthorize` protects get the header for it, Basic
+or Bearer. After a login request, `{{token}}` is the token of its response and cookies are kept, both
+only until Neovim ends; for other fields add IntelliJ's
+`> {% client.global.set("name", response.body.field); %}`. Anything but reading from a remote server asks first. In the response, `H` shows the
 headers, `r` sends again, `s` saves the body.
 
 Turn SQL logging on with `<leader>jo` and each response says how many statements the request ran,

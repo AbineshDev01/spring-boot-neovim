@@ -44,8 +44,8 @@ local function pairs_of(parameters)
   end, parameters), "&")
 end
 
---- The lines of a request for `endpoint`.
-function M.request(endpoint)
+--- The lines of a request for `endpoint`; `chains` are the security rules.
+function M.request(endpoint, chains)
   local by_place = { path = {}, query = {}, optional = {}, header = {}, cookie = {}, form = {}, part = {} }
   for _, parameter in ipairs(endpoint.parameters or {}) do
     local place = parameter["in"]
@@ -65,9 +65,8 @@ function M.request(endpoint)
   local query = #by_place.query > 0 and "?" .. pairs_of(by_place.query) or ""
   local method = endpoint.methods[1] or (endpoint.body and "POST" or "GET")
   table.insert(lines, ("%s {{host}}%s%s"):format(method, path, query))
-  if endpoint.secured and endpoint.secured ~= vim.NIL then
-    table.insert(lines, "Authorization: Bearer {{token}}")
-  end
+  local annotated = endpoint.secured and endpoint.secured ~= vim.NIL
+  table.insert(lines, (require("config.http.security").header(chains or {}, method, endpoint.path, annotated)))
   for _, parameter in ipairs(by_place.header) do
     table.insert(lines, parameter.name .. ": " .. tostring(parameter.example))
   end
@@ -123,7 +122,7 @@ end
 
 -- Shows the request of `endpoint`, added to its file unless it is there.
 local function open_request(root, endpoint)
-  host(root, endpoint.location.uri, function(address)
+  local function open(address, chains)
     local path = root .. "/http/" .. endpoint.handler:match("^[^.]+") .. ".http"
     vim.cmd("edit " .. vim.fn.fnameescape(path))
     local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
@@ -136,7 +135,7 @@ local function open_request(root, endpoint)
       end
     end
     if not at then
-      local new = M.request(endpoint)
+      local new = M.request(endpoint, chains)
       if #lines == 1 and lines[1] == "" then
         lines = { "@host = " .. address }
         vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
@@ -149,6 +148,11 @@ local function open_request(root, endpoint)
     end
     vim.api.nvim_win_set_cursor(0, { at + 1, 0 })
     vim.notify("<CR> sends this request")
+  end
+  require("config.http.security").read(root, function(chains)
+    host(root, endpoint.location.uri, function(address)
+      open(address, chains)
+    end)
   end)
 end
 

@@ -10,6 +10,8 @@ local M = {}
 
 local LEVELS = { "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF", "Reset to the configured level" }
 
+local logins = {} -- [root] = "user:password", only until Neovim ends
+
 local function resolved(entry)
   local err, result = lsp.await("java-analyzer/springBootMainClasses", {}, entry.root)
   local uri = vim.uri_from_fname(entry.root)
@@ -36,7 +38,12 @@ local function call(entry, endpoint, path, body)
     vim.list_extend(cmd, { "-H", "Content-Type: application/json", "-d", vim.json.encode(body) })
   end
   local co = coroutine.running()
-  vim.system(cmd, { text = true }, vim.schedule_wrap(function(result)
+  local login = logins[entry.root]
+  if login then
+    vim.list_extend(cmd, { "-K", "-" }) -- on the command line others could read it
+    login = ('user = "%s"'):format((login:gsub("\\", "\\\\"):gsub('"', '\\"')))
+  end
+  vim.system(cmd, { text = true, stdin = login }, vim.schedule_wrap(function(result)
     coroutine.resume(co, result)
   end))
   local answer, status = (coroutine.yield().stdout or ""):match("^(.*)\n(%d+)$")
@@ -45,7 +52,20 @@ local function call(entry, endpoint, path, body)
     return ok and decoded or {}
   elseif status == "000" or not status then
     vim.notify("Nothing answers at " .. url, vim.log.levels.WARN)
+  elseif status == "401" and not logins[entry.root] then
+    local user = prompts.input({ prompt = "User for Actuator: " })
+    local password = user and user ~= "" and vim.fn.inputsecret("Password: ") or ""
+    if password ~= "" then
+      logins[entry.root] = user .. ":" .. password
+      return call(entry, endpoint, path, body)
+    end
+  elseif body and login and (status == "401" or status == "403") then
+    vim.notify(
+      ("Reading works, but the application refused this change (HTTP %s). Spring Security's CSRF protection does that\nunless it is off for %s, or the user lacks the role."):format(status, url),
+      vim.log.levels.WARN
+    )
   elseif status == "401" or status == "403" or status == "302" then
+    logins[entry.root] = nil
     vim.notify(("%s needs a login (HTTP %s)"):format(url, status), vim.log.levels.WARN)
   else
     vim.notify(
