@@ -33,6 +33,9 @@ check(why:find("already"), "nothing is added twice", why)
 local conflicts = pom.conflicts("[INFO] |  +- (org.slf4j:slf4j-api:jar:2.0.1:compile - omitted for conflict with 2.0.17)\n[INFO] |  +- (a:b:jar:1:compile - omitted for duplicate)")
 check(#conflicts == 1 and conflicts[1].used == "2.0.17" and conflicts[1].wanted[1] == "2.0.1", "version conflicts are read", conflicts)
 
+conflicts = pom.conflicts("[INFO] |  +- a:b:jar:3.4.5:compile (version managed from 3.4.5; scope not updated to compile)\n[INFO] |  +- c:d:jar:2.18.3:compile (version managed from 2.17.0)\n[INFO] |  \\- (c:d:jar:2.18.3:compile - version managed from 2.16.1; omitted for duplicate)")
+check(#conflicts == 1 and conflicts[1].artifact == "c:d" and conflicts[1].used == "2.18.3" and #conflicts[1].wanted == 2, "and versions that a BOM replaced", conflicts)
+
 local services = require("config.compose").parse("redis\ndb\n", '{"Service":"db","State":"running","Status":"Up 2 minutes","Publishers":[{"PublishedPort":5432,"TargetPort":5432},{"PublishedPort":0,"TargetPort":1}]}\n')
 check(#services == 2 and services[1].state == "running" and services[1].ports[1] == "5432→5432" and services[2].state == "not created", "Compose services are read", services)
 if vim.system({ "docker", "compose", "version" }):wait().code == 0 then

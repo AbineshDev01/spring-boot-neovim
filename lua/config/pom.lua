@@ -149,7 +149,11 @@ function M.conflicts(output)
   local by_name = {}
   for line in output:gmatch("[^\r\n]+") do
     local name, wanted, used = line:match("%(([%w._-]+:[%w._-]+):[%w._:-]-:([%w._-]+):%w+ %- omitted for conflict with ([%w._-]+)%)")
-    if name then
+    if not name then
+      -- Spring Boot, or another BOM, decided
+      name, used, wanted = line:match("([%w._-]+:[%w._-]+):[%w._:-]-:([%w._-]+):%w+ [(-]+ ?version managed from ([%w._-]+)")
+    end
+    if name and used ~= wanted then
       local entry = by_name[name] or { artifact = name, used = used, wanted = {} }
       by_name[name] = entry
       if not vim.tbl_contains(entry.wanted, wanted) then
