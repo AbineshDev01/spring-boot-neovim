@@ -382,6 +382,7 @@ local function show_windows()
   M.close()
   ensure_buffers()
   require("config.spring_run.panel").hide() -- one tool window at the bottom
+  require("config.database.grid").hide()
   ui.out_win = output.open_window(ui.out_buf, { split = "below", win = -1 })
   ui.tree_win = output.open_window(ui.tree_buf, {
     split = "left",

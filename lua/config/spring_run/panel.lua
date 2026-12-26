@@ -411,6 +411,7 @@ function M.show(entry)
   require("config.spring_run.test_view").set_highlights()
   -- one tool window at the bottom, not two
   require("config.spring_run.test_console").close()
+  require("config.database.grid").hide()
   if win_valid() and vim.api.nvim_win_get_tabpage(win) == vim.api.nvim_get_current_tabpage() then
     vim.api.nvim_win_set_buf(win, entry.buf)
     output.decorate(win) -- window options do not survive a buffer switch
