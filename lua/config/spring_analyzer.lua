@@ -4,7 +4,7 @@
 
 local M = {}
 
-local VERSION = "v0.5.0"
+local VERSION = "v0.6.0"
 local RELEASES = "https://github.com/AbineshDev01/spring-analyzer/releases"
 
 local dir = vim.fs.joinpath(vim.fn.stdpath("data"), "spring-analyzer", VERSION)
