@@ -204,6 +204,18 @@ local function inputs_key(info, args_text, files)
   return vim.fn.sha256(table.concat(keys, "\n"))
 end
 
+local function same_content(a, b)
+  local one, other = vim.uv.fs_stat(a), vim.uv.fs_stat(b)
+  if not one or not other or one.size ~= other.size then
+    return false
+  end
+  local first, second = assert(io.open(a, "rb")), assert(io.open(b, "rb"))
+  local same = first:read("*a") == second:read("*a")
+  first:close()
+  second:close()
+  return same
+end
+
 -- Moves a finished compile from `scratch` to `output_dir`. Classes of deleted
 -- sources go away, unless `keep_others`. Returns an error message on failure.
 local function publish(scratch, output_dir, keep_others)
@@ -211,7 +223,11 @@ local function publish(scratch, output_dir, keep_others)
     if kind ~= "directory" then
       local to = output_dir .. "/" .. name
       vim.fn.mkdir(vim.fs.dirname(to), "p")
-      local ok, err = vim.uv.fs_copyfile(scratch .. "/" .. name, to)
+      -- DevTools and the debugger reload the classes whose files are new
+      local ok, err = same_content(scratch .. "/" .. name, to), nil
+      if not ok then
+        ok, err = vim.uv.fs_copyfile(scratch .. "/" .. name, to)
+      end
       if not ok then
         return "Could not write " .. to .. ": " .. err
       end

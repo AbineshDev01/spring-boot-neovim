@@ -14,9 +14,10 @@ function M.canonical(key)
   return (key:gsub("[-_]", ""):lower())
 end
 
---- The URL of the env endpoint, from the resolved properties and the port the
---- application reported.
-function M.url(value, port)
+--- The URL of an Actuator endpoint (default: env), from the resolved properties
+--- and the port the application reported.
+function M.url(value, port, endpoint)
+  endpoint = endpoint or "env"
   local management = value("management.server.port")
   local separate = management and management ~= value("server.port")
   local ssl = value(separate and "management.server.ssl.enabled" or "server.ssl.enabled") == "true"
@@ -25,7 +26,7 @@ function M.url(value, port)
     or not separate and (value("server.servlet.context-path") or value("spring.webflux.base-path"))
     or ""
   local base = value("management.endpoints.web.base-path") or "/actuator"
-  local path = (prefix .. "/" .. base .. "/" .. (value("management.endpoints.web.path-mapping.env") or "env")):gsub("/+", "/")
+  local path = (prefix .. "/" .. base .. "/" .. (value("management.endpoints.web.path-mapping." .. endpoint) or endpoint)):gsub("/+", "/")
   port = separate and management or port or value("server.port") or 8080
   return ("%s://localhost:%s%s"):format(ssl and "https" or "http", port, path)
 end

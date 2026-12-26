@@ -166,6 +166,7 @@ function M.new(run, strategy_name, on_line, on_done)
     end
     run.stopped = stopped.is_set()
     on_done(code)
+    require("config.spring_run.coverage").finished()
     finished.set(code)
   end
 

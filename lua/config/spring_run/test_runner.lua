@@ -155,7 +155,7 @@ function M.prepare(root, info, selectors, log_dir)
     main_class = MAIN_CLASS,
     class_paths = class_paths,
     args = args,
-    command = { java, "@" .. argfile },
+    command = vim.list_extend({ java }, vim.list_extend(require("config.spring_run.coverage").arguments(info), { "@" .. argfile })),
   }
 end
 

@@ -66,6 +66,9 @@ local function compile(root, config, opts, on_done)
   end)()
 end
 
+--- Compiles `config` without starting it; see `compile` above.
+M.compile = compile
+
 -- :SpringBootNew
 function M.new()
   dialog.new(lsp.project_root())
