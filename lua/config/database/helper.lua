@@ -115,6 +115,7 @@ public final class NvimDatabaseHelper {
         switch (command) {
             case "connect": connect(args, result); break;
             case "run": run(id, args, result); break;
+            case "check": check(args.get(0), args.get(1).equals("1"), result); break;
             case "apply": apply(args, result); break;
             case "commit": connection.commit(); break;
             case "rollback": connection.rollback(); break;
@@ -227,6 +228,37 @@ public final class NvimDatabaseHelper {
             }
             try (ResultSet set = statement.getResultSet()) {
                 read(id, set, limit, skip, longest, result);
+            }
+        }
+    }
+
+    /** Has the database look at a query or DML statement without running it: `problem` is what it says. */
+    private static void check(String sql, boolean dirty, Map<String, Object> result) throws SQLException {
+        boolean mysql = is("MySQL") || is("MariaDB");
+        if (!mysql && !is("PostgreSQL") && !is("H2") && !is("SQLite")) {
+            result.put("unsupported", true);
+            return;
+        }
+        // an error would end a PostgreSQL transaction
+        Savepoint before = is("PostgreSQL") && !connection.getAutoCommit() ? connection.setSavepoint() : null;
+        // MySQL's driver would run a query for its metadata
+        try (PreparedStatement statement = connection.prepareStatement(mysql ? "PREPARE nvim_check FROM ?" : sql)) {
+            if (mysql) {
+                statement.setString(1, sql);
+                statement.execute();
+            } else if (before != null || is("PostgreSQL")) {
+                statement.getMetaData(); // describes it on the server
+            }
+        } catch (SQLException e) {
+            result.put("problem", message(e));
+            result.put("position", position(e));
+            result.put("state", e.getSQLState());
+        }
+        if (before != null) {
+            if (dirty) {
+                connection.rollback(before);
+            } else {
+                connection.rollback(); // no transaction stays open for this
             }
         }
     }

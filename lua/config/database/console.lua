@@ -94,13 +94,6 @@ function M.run(ctx, connection, statements, options)
   end)()
 end
 
--- 0-based row and column of a 1-based offset into `text`.
-local function position(text, offset)
-  local before = text:sub(1, offset - 1)
-  local _, row = before:gsub("\n", "")
-  return row, #before:match("[^\n]*$")
-end
-
 -- Runs statements of a buffer. `find(text, dialect)` picks them, their offsets
 -- being relative to `text`, which starts at 0-based `row`, `column`.
 local function run_in_buffer(buf, text, row, column, find, options)
@@ -115,7 +108,7 @@ local function run_in_buffer(buf, text, row, column, find, options)
     -- marks: the buffer can change while the statement runs
     local marks = {}
     for i, statement in ipairs(statements) do
-      local down, right = position(text, statement.from)
+      local down, right = sql.position(text, statement.from)
       local col = down == 0 and column + right or right
       local ok, mark = pcall(vim.api.nvim_buf_set_extmark, buf, ns, row + down, col, {})
       marks[i] = ok and mark or nil
@@ -129,7 +122,7 @@ local function run_in_buffer(buf, text, row, column, find, options)
         if not (mark and mark[1]) then
           return
         end
-        local down, right = position(statements[index].text, (offset or 0) + 1)
+        local down, right = sql.position(statements[index].text, (offset or 0) + 1)
         local lnum, col = mark[1] + down, down == 0 and mark[2] + right or right
         vim.diagnostic.set(ns, buf, {
           { lnum = lnum, col = col, end_col = col + (length or 1), message = message, source = "database" },
@@ -211,6 +204,7 @@ function M.attach(buf)
   }) do
     vim.keymap.set(map[1], map[2], map[3], { buffer = buf, desc = map[4] })
   end
+  require("config.database.check").attach(buf)
 end
 
 local function console_path(ctx, name)

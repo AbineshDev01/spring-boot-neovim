@@ -359,6 +359,13 @@ function M.bind(statement, values)
   return table.concat(parts), arguments
 end
 
+--- 0-based row and column of a 1-based offset into `text`.
+function M.position(text, offset)
+  local before = text:sub(1, offset - 1)
+  local _, row = before:gsub("\n", "")
+  return row, #before:match("[^\n]*$")
+end
+
 -- -- Errors ----------------------------------------------------------------
 
 --- Where in `sql` (0-based byte, length) a database error is, going by the

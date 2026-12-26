@@ -21,7 +21,7 @@ local contexts = {} -- by root
 
 --- Shows a new state in the windows that are open.
 function M.changed()
-  for _, name in ipairs({ "tree", "grid" }) do
+  for _, name in ipairs({ "tree", "grid", "check" }) do
     local window = package.loaded["config.database." .. name]
     if window then
       window.refresh()
