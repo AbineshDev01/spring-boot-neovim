@@ -149,6 +149,12 @@ public final class NvimDatabaseHelper {
         if (args.get(2) != null) {
             properties.setProperty("password", args.get(2));
         }
+        if (args.get(0).startsWith("jdbc:postgresql:")) { // else only transactions are read-only
+            properties.setProperty("readOnlyMode", "always");
+        }
+        if (args.get(0).startsWith("jdbc:mysql:")) { // else 2026 is 2026-01-01
+            properties.setProperty("yearIsDateType", "false");
+        }
         connection = DriverManager.getConnection(args.get(0), properties);
         DatabaseMetaData meta = connection.getMetaData();
         product = meta.getDatabaseProductName();

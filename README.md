@@ -82,6 +82,30 @@ the rest, with the known limitations. Everything else is standard
 
 Run configurations are stored in the project's `.java-analyzer/` folder, which ignores itself in git.
 
+### Database
+
+| Key | What it does |
+| --- | --- |
+| `<leader>D` | database window: data sources, schemas, tables, columns, keys. `?` lists its keys |
+| `<leader>Dc` | SQL console with completion; `<CR>` runs the statement, `<C-c>` cancels it, `<leader>De` explains it |
+| `<leader>Dr` / `<leader>Dh` | last results / history |
+| `<leader>Dq` / `<leader>Dt` | in Java: run the native `@Query` here / show the data of the `@Entity` here |
+
+Data sources come from `spring.datasource.*`, as the active profile and the run configuration
+resolve them; `a` in the window adds others. The connection uses your project's own JDBC driver,
+or one from `~/.m2`. Results are editable where the table has a primary key: `i` edits a value,
+`o` adds and `dd` deletes a row, and `W` shows the SQL before anything is written.
+
+While connected, the real schema is shared with your Java code: table and column completion, hover
+and go to definition in native queries, and warnings for tables and columns that do not exist.
+
+Passwords are never written to disk. A source whose name, URL or profile looks like production
+opens read-only; `R` changes that after asking. On SQL Server and Oracle this rests on
+recognizing statements that write, so use an account without write access there.
+
+Tested with PostgreSQL 16, MySQL 8.4, H2 and SQLite. MariaDB, SQL Server and Oracle are supported
+but untested.
+
 ### Configuration of the running application
 
 `<leader>jl` asks the application itself, through Spring Boot Actuator, and marks values that
