@@ -64,6 +64,16 @@ verifies its checksum.
 | `<leader>je` | the whole Spring configuration, resolved: search it, `<CR>` jumps to the source, `Alt-s` shows secrets, `Ctrl-e` changes profiles |
 | `<leader>jp` | look at the project with other profiles, or as a run configuration starts it |
 | `<leader>jl` | the configuration of the running application (see below) |
+| `<leader>jf` | refactor what is at the cursor: change signature, move, extract interface or superclass, pull up, push down, parameter object, invert boolean, and undo |
+| `<leader>jg` | follow the gutter icon of this line: bean ↔ injection, method ↔ advice, event ↔ listener |
+| `<leader>ja` | search all HTTP endpoints |
+| `<leader>jh` | open a ready request for this controller method; `<CR>` sends it |
+| `<leader>jo` | the running application: health, log levels, SQL logging, reload on save |
+| `<leader>jt` | go to the test of a class or back; creates the test if there is none |
+| `<leader>jm` | draft a migration from changed entities |
+| `<leader>js` / `<leader>jx` | add a Spring starter to the pom / show version conflicts |
+| `<leader>jc` | Docker Compose services: start, stop, logs |
+| `<leader>tc` / `<leader>tA` / `<leader>tC` / `<leader>tX` | run the file / all tests with coverage / list the files / hide it |
 | `<leader>tr` / `<leader>tt` / `<leader>tT` | run the nearest test / the file / all tests |
 | `<leader>td` | debug the nearest test |
 | `:SpringBootTestConsole` | show the test console |
@@ -81,6 +91,35 @@ the rest, with the known limitations. Everything else is standard
 [LazyVim](https://www.lazyvim.org/keymaps).
 
 Run configurations are stored in the project's `.java-analyzer/` folder, which ignores itself in git.
+
+### Refactoring
+
+Every refactoring shows a diff first and is computed again when you accept it. Files without unsaved
+changes are saved; `:JavaRefactor undo` takes the last one back. For a whole class (extract
+interface, move, ...) put the cursor on its name.
+
+### HTTP requests
+
+`<leader>jh` writes the request to `http/<Controller>.http`, in the format of IntelliJ's HTTP client:
+URL, required parameters and a JSON body made from the request class. `{{token}}` and other unknown
+variables are asked for and never saved; `http-client.env.json` works too (`<leader>jv` picks the
+environment). Anything but reading from a remote server asks first. In the response, `H` shows the
+headers, `r` sends again, `s` saves the body.
+
+Turn SQL logging on with `<leader>jo` and each response says how many statements the request ran,
+and which ones repeat (N+1).
+
+### While the application runs
+
+Saving a Java file or resource compiles it. With `spring-boot-devtools` the application restarts;
+under the debugger the changed method bodies are replaced. `<leader>jo` needs Actuator with
+`--management.endpoints.web.exposure.include=health,env,loggers`.
+
+`<leader>jm` starts the application once in the background, with the database of its run
+configuration, so pending Flyway migrations run as on any start. Hibernate then writes what the
+entities need. It only adds tables and columns: check drops, renames and changed types yourself.
+
+Coverage uses JaCoCo, downloaded once after asking.
 
 ### Database
 
