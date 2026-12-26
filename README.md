@@ -13,9 +13,7 @@ and forked from [java-analyzer](https://github.com/l0ng-ai/java-analyzer).
 
 ## Requirements
 
-- Linux or an Intel Mac (on Windows, use WSL). On Apple Silicon,
-  [build the server from source](https://github.com/AbineshDev01/spring-analyzer#install-the-server-alone) and
-  set `SPRING_ANALYZER` to its path; there is no download for it yet
+- Linux or macOS (on Windows, use WSL)
 - [Neovim](https://github.com/neovim/neovim/releases) 0.13 or newer
 - A JDK (17 or newer for Spring Boot 3) and Maven (`mvn`, or the project's `mvnw`)
 - `git`, `curl`, `unzip`, a C compiler, [ripgrep](https://github.com/BurntSushi/ripgrep) and
@@ -157,6 +155,8 @@ Keep them in the run configuration, not in `application.yml`: they expose every 
 
 `tests/spring_run/run.sh` runs all suites against real Spring Boot applications (Linux, needs their jars in
 `~/.m2`); `run.sh console` runs one.
+`tests/database/run.sh` does the same for the database window, on H2 and SQLite; probes for other databases
+need a url and are skipped without one.
 
 ## License
 
