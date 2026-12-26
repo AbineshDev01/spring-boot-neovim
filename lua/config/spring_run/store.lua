@@ -177,8 +177,8 @@ function M.env_path(root, config)
 end
 
 --- The variables a run of `config` gets: its env file, overridden by its own.
-function M.env(root, config)
-  local env = config.envFile and env_file.load(M.env_path(root, config)) or {}
+function M.env(root, config, quiet)
+  local env = config.envFile and env_file.load(M.env_path(root, config), quiet) or {}
   for key, value in pairs(config.env) do
     if value ~= vim.NIL then
       env[key] = tostring(value)
