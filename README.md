@@ -92,14 +92,20 @@ Run configurations are stored in the project's `.java-analyzer/` folder, which i
 | `<leader>Dq` / `<leader>Dt` | in Java: run the native `@Query` here / show the data of the `@Entity` here; also `MongoRepository` queries, `@Document` and `@RedisHash` |
 
 Data sources come from `spring.datasource.*`, as the active profile and the run configuration
-resolve them; `a` in the window adds others. The connection uses your project's own JDBC driver,
+resolve them. `a` adds one, from the project (also as another profile sees it) or new; `e` edits
+the settings: what you change is kept beside the project's files, the rest follows them.
+`${VARIABLES}` are looked up in the run configuration, `.env` and the shell, and the form asks for
+missing ones. The connection uses your project's own JDBC driver,
 or one from `~/.m2`. Results are editable where the table has a primary key: `i` edits a value,
 `o` adds and `dd` deletes a row, and `W` shows the SQL before anything is written.
 
 While connected, the real schema is shared with your Java code: table and column completion, hover
 and go to definition in native queries, and warnings for tables and columns that do not exist.
 
-Passwords are never written to disk. A source whose name, URL or profile looks like production
+Mistakes in `.sql` files are marked while you type: by the database itself when connected, without
+running anything, else against the last schema seen or your Flyway migrations.
+
+Passwords are never written to disk, unless you choose to save one in `.env`. A source whose name, URL or profile looks like production
 opens read-only; `R` changes that after asking. On SQL Server and Oracle this rests on
 recognizing statements that write, so use an account without write access there.
 
@@ -112,7 +118,8 @@ recognizing statements that write, so use an account without write access there.
 | Redis | a command per line, quoted as in `redis-cli` | keys by prefix; values, fields and expiry are editable; `f` takes a pattern |
 | Elasticsearch | `GET /books/_search` with a JSON body below | documents, read-only; `f` takes `pages:>100` or a query |
 
-`W` shows the exact commands here too, and writes all of them or none. Commands that empty or drop
+`W` shows the exact commands here too, and writes all of them or none (a MongoDB without a replica set has no
+transactions: there a failed batch is undone step by step). Commands that empty or drop
 something ask first. MongoDB needs its Java driver in the project or in `~/.m2`; Elasticsearch needs
 `curl` (`CURL_CA_BUNDLE` for a private certificate authority). Not supported: Redis Cluster,
 Sentinel and `SUBSCRIBE`.
