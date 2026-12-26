@@ -1,11 +1,12 @@
--- Running SQL from buffers: the console of a data source, a normal file that is
--- kept, and every other .sql buffer of the project.
+-- Running statements from buffers: the console of a data source, a normal file
+-- that is kept, and every other .sql buffer of the project.
 
 local database = require("config.database")
 local files = require("config.database.files")
 local grid = require("config.database.grid")
 local output = require("config.spring_run.test_output")
 local sql = require("config.database.sql")
+local types = require("config.database.types")
 
 local M = {}
 
@@ -20,7 +21,7 @@ end
 
 local function remember(connection, ctx, statement)
   local lower = statement.text:lower()
-  if lower:find("password", 1, true) or lower:find("identified by", 1, true) then
+  if connection.type.is_secret(statement) or lower:find("password", 1, true) or lower:find("identified by", 1, true) then
     return -- could be a literal one, which must not end up on disk
   end
   local entries = files.read_list(history_path(ctx)) or {}
@@ -35,10 +36,10 @@ end
 
 -- Asks for the parameters of `statement`, offering what they were last time.
 -- Must run in a coroutine; nil when cancelled.
-local function ask_values(ctx, statement)
+local function ask_values(ctx, connection, statement)
   ctx.values = ctx.values or {}
   local values, co = {}, coroutine.running()
-  for _, parameter in ipairs(sql.parameters(statement)) do
+  for _, parameter in ipairs(connection.type.parameters(statement)) do
     local prompt = parameter.label .. (parameter.list and " (comma-separated)" or "") .. " = "
     vim.ui.input({ prompt = prompt, default = ctx.values[parameter.label] }, function(text)
       vim.schedule(function()
@@ -66,11 +67,11 @@ function M.run(ctx, connection, statements, options)
   coroutine.wrap(function()
     local items = {}
     for i, statement in ipairs(statements) do
-      local values = ask_values(ctx, statement)
+      local values = ask_values(ctx, connection, statement)
       if not values then
         return
       end
-      local text, arguments = sql.bind(statement, values)
+      local text, arguments = connection.type.bind(statement, values)
       items[i] = { index = i, statement = statement, sql = text, arguments = arguments }
       items[i].title = options.titles and options.titles[i]
     end
@@ -84,7 +85,7 @@ function M.run(ctx, connection, statements, options)
         database.changed()
       elseif options.on_error and not result.cancelled then
         local dialect = connection.model.dialect
-        local offset, length = sql.locate(item.sql, result.error, result.position, dialect)
+        local offset, length = connection.type.locate(item.sql, result.error, result.position, dialect)
         options.on_error(item.index, result.error, offset, length)
       end
       if schema_changed and (result.error or item.index == #items) then
@@ -104,7 +105,7 @@ local function run_in_buffer(buf, text, row, column, find, options)
     end
     vim.diagnostic.reset(ns, buf)
     vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-    local statements = find(text, connection.model.dialect)
+    local statements = find(text, connection.model.dialect, connection.type)
     -- marks: the buffer can change while the statement runs
     local marks = {}
     for i, statement in ipairs(statements) do
@@ -129,7 +130,7 @@ local function run_in_buffer(buf, text, row, column, find, options)
         })
       end
     M.run(ctx, connection, options.prepare and options.prepare(statements, connection) or statements, options)
-  end)
+  end, types.of_buffer(buf))
 end
 
 local function buffer_text(buf)
@@ -140,8 +141,8 @@ local function at_cursor(options)
   local buf = vim.api.nvim_get_current_buf()
   local cursor = vim.api.nvim_win_get_cursor(0)
   local offset = vim.api.nvim_buf_get_offset(buf, cursor[1] - 1) + cursor[2] + 1
-  run_in_buffer(buf, buffer_text(buf), 0, 0, function(text, dialect)
-    return { sql.statement_at(text, offset, dialect) }
+  run_in_buffer(buf, buffer_text(buf), 0, 0, function(text, dialect, type)
+    return { type.statement_at(text, offset, dialect) }
   end, options)
 end
 
@@ -165,7 +166,9 @@ function M.run_selection()
     lines[#lines] = last:sub(1, to[3] + #vim.fn.matchstr(last:sub(to[3]), ".") - 1)
     lines[1] = lines[1]:sub(column + 1)
   end
-  run_in_buffer(buf, table.concat(lines, "\n"), from[2] - 1, column, sql.statements)
+  run_in_buffer(buf, table.concat(lines, "\n"), from[2] - 1, column, function(text, dialect, type)
+    return type.statements(text, dialect)
+  end)
 end
 
 --- Shows how the database would run the statement under the cursor.
@@ -196,24 +199,28 @@ function M.attach(buf)
   if vim.bo[buf].buftype ~= "" then
     return
   end
+  local explains = types.of_buffer(buf).sql
   for _, map in ipairs({
     { "n", "<CR>", M.run_at_cursor, "Run the statement" },
     { "x", "<CR>", M.run_selection, "Run the selected statements" },
-    { "n", "<leader>De", M.explain, "Explain the statement" },
     { "n", "<C-c>", grid.cancel, "Cancel the running statement" },
+    explains and { "n", "<leader>De", M.explain, "Explain the statement" } or nil,
   }) do
     vim.keymap.set(map[1], map[2], map[3], { buffer = buf, desc = map[4] })
   end
   require("config.database.check").attach(buf)
 end
 
-local function console_path(ctx, name)
+-- `source`: the one called `name`, unless that is only just being renamed.
+local function console_path(ctx, name, source)
+  source = source or database.find_source(ctx, name)
+  local extension = types.of(source and source.url).extension
   name = name:gsub("[^%w._-]", "_")
   -- schema.sql is taken
-  return files.path(ctx.root, "database/" .. (name == "schema" and "schema_" or name) .. ".sql")
+  return files.path(ctx.root, "database/" .. (name == "schema" and "schema_" or name) .. "." .. extension)
 end
 
---- :DatabaseConsole — the SQL console of the active data source.
+--- :DatabaseConsole — the console of the active data source.
 function M.open(ctx)
   database.pick_source(ctx, function(name)
     local path = console_path(ctx, name)
@@ -236,7 +243,7 @@ end
 
 --- A data source has a new name: its console goes with it.
 function M.renamed(ctx, old, new)
-  local from, to = console_path(ctx, old), console_path(ctx, new)
+  local from, to = console_path(ctx, old), console_path(ctx, new, database.find_source(ctx, old))
   if from ~= to and vim.uv.fs_stat(from) and not vim.uv.fs_stat(to) then
     vim.uv.fs_rename(from, to)
     local buf = vim.fn.bufnr(from)
@@ -263,19 +270,24 @@ function M.history(ctx)
     if not entry then
       return
     end
+    local source = database.find_source(ctx, entry.source)
+    local type = types.of(source and source.url)
     local function insert()
-      local lines = vim.split(entry.sql .. ";", "\n")
+      local lines = vim.split(entry.sql .. type.terminator, "\n")
       local last = vim.api.nvim_buf_line_count(0)
       local empty = last == 1 and vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == ""
       vim.api.nvim_buf_set_lines(0, empty and 0 or last, -1, false, lines)
       vim.api.nvim_win_set_cursor(0, { empty and 1 or last + 1, 0 })
     end
-    if vim.bo.filetype == "sql" and vim.bo.buftype == "" then
+    if vim.bo.filetype == type.filetype and vim.bo.buftype == "" then
       insert()
     else
+      if not type.sql then
+        database.activate(ctx, entry.source)
+      end
       M.open(ctx)
       vim.schedule(function()
-        if vim.bo.filetype == "sql" then
+        if vim.bo.filetype == type.filetype then
           insert()
         end
       end)

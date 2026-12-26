@@ -55,7 +55,7 @@ function M.sort()
   else
     tab.sort = { column = column, name = tab.result.columns[column].name }
   end
-  if tab.table then
+  if not grid_view.sorts_rows(tab) then
     tab.offset = 0
     grid.reload(tab)
   else
@@ -64,14 +64,14 @@ function M.sort()
   end
 end
 
---- Asks for the WHERE of a table view.
+--- Asks for the WHERE of a table view, or what the database has instead.
 function M.filter()
   local tab = grid.current()
   if not (tab and tab.table) then
     vim.notify("Only the data of a table can be filtered")
     return
   end
-  vim.ui.input({ prompt = "where ", default = tab.where }, function(text)
+  vim.ui.input({ prompt = tab.connection.type.filter_prompt, default = tab.where }, function(text)
     if text and not tab.running and grid.may_drop(tab) then
       local old = tab.where
       tab.where = text:find("%S") and text or nil
@@ -132,10 +132,10 @@ function M.export()
   end
   require("config.database.grid_export").export(tab, function(callback)
     local cut = vim.iter(tab.result.rows):flatten():any(function(value)
-      return type(value) == "table"
+      return type(value) == "table" and not value.type
     end)
     if not tab.reads or not (tab.result.more or tab.offset > 0 or cut) then
-      callback(tab.result.rows)
+      callback(tab.result.rows, tab.result.columns)
       return
     end
     local arguments = vim.list_extend({ tab.sql or tab.statement.text, 0, 0, 0, 1 }, tab.arguments or {})
@@ -143,7 +143,7 @@ function M.export()
       if result.error then
         vim.notify("Not exported: " .. result.error, vim.log.levels.ERROR)
       else
-        callback(result.rows)
+        callback(result.rows, result.columns)
       end
     end)
   end)
@@ -151,10 +151,12 @@ end
 
 -- -- Editing ---------------------------------------------------------------
 
--- The tab, row and column under the cursor if they can be edited.
-local function editable()
+-- The tab, row and column under the cursor if they can be edited; `cell`: that
+-- cell and not only the row.
+local function editable(cell)
   local tab = grid.current()
-  local refusal = tab and edit.refusal(tab)
+  local _, at_row, at_column = grid.under_cursor()
+  local refusal = tab and edit.refusal(tab, cell and at_row, cell and at_column)
   if refusal then
     vim.notify(refusal, vim.log.levels.WARN)
     return
@@ -162,30 +164,38 @@ local function editable()
   return grid.under_cursor()
 end
 
+local function set(tab, row, column, text)
+  local value, problem = tab.connection.type.typed(tab, row, column, text)
+  if problem then
+    vim.notify(problem, vim.log.levels.ERROR)
+  else
+    edit.set(tab, row, column, value)
+    grid.draw(true)
+  end
+end
+
 function M.edit_cell()
-  local tab, row, column = editable()
+  local tab, row, column = editable(true)
   if not row then
     return
   end
   local value = edit.value(tab, row, column)
-  if type(value) == "table" then
+  if type(value) == "table" and not value.type then
     vim.notify(value.binary and "Binary values cannot be edited here" or "This value is too long to be edited here")
     return
   end
   cells.edit(tab.result.columns[column], value, function(text)
     -- the page may have changed meanwhile
     if grid.current() == tab and not tab.running then
-      edit.set(tab, row, column, text)
-      grid.draw(true)
+      set(tab, row, column, text)
     end
   end)
 end
 
 function M.set_null()
-  local tab, row, column = editable()
+  local tab, row, column = editable(true)
   if row then
-    edit.set(tab, row, column, vim.NIL)
-    grid.draw(true)
+    set(tab, row, column, vim.NIL)
   end
 end
 
@@ -214,7 +224,7 @@ function M.drop_changes()
   end
 end
 
---- Shows the pending changes as SQL and runs them, all or none, once confirmed.
+--- Shows the pending changes as statements and runs them, all or none, once confirmed.
 function M.submit()
   local tab = grid.current()
   if not tab or edit.count(tab) == 0 then
@@ -225,7 +235,7 @@ function M.submit()
     vim.notify("Submitting would end the transaction you began in SQL: commit it (C) or roll it back (U) first")
     return
   end
-  local statements, problem = edit.statements(tab)
+  local statements, problem = tab.connection.type.changes(tab)
   if not statements then
     vim.notify(problem, vim.log.levels.ERROR)
     return
@@ -239,14 +249,7 @@ function M.submit()
       vim.notify("Not submitted: the tab has changed", vim.log.levels.ERROR)
       return
     end
-    local arguments = {}
-    for _, statement in ipairs(statements) do
-      vim.list_extend(arguments, { statement.sql, #statement.parameters })
-      for _, parameter in ipairs(statement.parameters) do
-        vim.list_extend(arguments, parameter)
-      end
-    end
-    connection.client:request("apply", arguments, function(result)
+    connection.client:request("apply", connection.type.arguments(statements), function(result)
       if result.error then
         -- the changes stay, to be corrected or dropped
         vim.notify("Nothing was changed: " .. result.error, vim.log.levels.ERROR)
@@ -260,7 +263,7 @@ function M.submit()
       end
       database().changed()
     end)
-  end)
+  end, connection.type.filetype)
 end
 
 -- -- Keys and buttons ------------------------------------------------------
@@ -303,7 +306,7 @@ end
 local KEYS = {
   { "<CR>", M.show_cell, "Show the whole value" },
   { "s", M.sort, "Sort by this column" },
-  { "f", M.filter, "Filter (WHERE)" },
+  { "f", M.filter, "Filter (WHERE, a JSON filter or a pattern)" },
   { "]", grid.next, "Next page" },
   { "[", grid.previous, "Previous page" },
   { "y", M.copy_cell, "Copy the value" },

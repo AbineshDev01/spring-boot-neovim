@@ -51,7 +51,10 @@ local function has_password(url)
       return true
     end
   end
-  return text:find("//[^/@]*:[^/@]+@") ~= nil or text:find("^jdbc:oracle:[^@]*/[^@]+@") ~= nil
+  return text:find("//[^/@]*:[^/@]+@") ~= nil
+    or text:find("^rediss?://[^/]+@") ~= nil -- may be only the password
+    or text:find("^%a[%w+]*://[^/]*:[^/]*@") ~= nil
+    or text:find("^jdbc:oracle:[^@]*/[^@]+@") ~= nil
 end
 
 --- The url without secrets, for the screen.
@@ -59,7 +62,7 @@ function M.shown_url(url)
   if not has_password(url) then
     return url
   end
-  return (url:gsub("[?;].*$", ""):gsub("//[^/@]*@", "//"):gsub("^(jdbc:oracle:%w+:)[^@]*@", "%1@"))
+  return (url:gsub("[?;].*$", ""):gsub("//[^/]*@", "//"):gsub("^(jdbc:oracle:%w+:)[^@]*@", "%1@"))
 end
 
 -- -- Stored -----------------------------------------------------------------

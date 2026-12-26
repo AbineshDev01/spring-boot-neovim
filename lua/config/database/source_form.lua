@@ -8,20 +8,12 @@ local form = require("config.spring_run.form")
 local project = require("config.database.project")
 local prompts = require("config.spring_run.prompts")
 local sources = require("config.database.sources")
+local types = require("config.database.types")
 local variables = require("config.database.variables")
 
 local M = {}
 
 local HIDDEN = "••••••"
-local TEMPLATES = {
-  { "PostgreSQL", "jdbc:postgresql://localhost:5432/%s" },
-  { "MySQL", "jdbc:mysql://localhost:3306/%s" },
-  { "MariaDB", "jdbc:mariadb://localhost:3306/%s" },
-  { "SQL Server", "jdbc:sqlserver://localhost:1433;databaseName=%s;encrypt=false" },
-  { "Oracle", "jdbc:oracle:thin:@//localhost:1521/%s" },
-  { "H2 file", "jdbc:h2:file:./data/%s" },
-  { "SQLite file", "jdbc:sqlite:%s.db" },
-}
 
 -- { ctx, name = of the source shown, buf, win, rows, reveal, origin }
 local ui = nil
@@ -462,7 +454,7 @@ function M.add(ctx)
     for _, group in ipairs(ctx.choices or {}) do
       table.insert(choices, { label = "From the project: " .. group_label(group), group = group })
     end
-    for _, template in ipairs(TEMPLATES) do
+    for _, template in ipairs(types.TEMPLATES) do
       table.insert(choices, { label = template[1], url = template[2] })
     end
     table.insert(choices, { label = "Another url" })

@@ -1,8 +1,7 @@
--- The JDBC helper process of a connected data source: finding the driver,
+-- The Java helper process of a connected data source: finding the driver,
 -- compiling the helper once, and requests to it.
 
-local SOURCE = require("config.database.helper")
-local MAIN_CLASS = "NvimDatabaseHelper"
+local JDBC = { main = "NvimDatabaseHelper", source = require("config.database.helper") }
 
 local M = {}
 
@@ -15,11 +14,13 @@ local DRIVERS = {
   sqlite = { "org/xerial/sqlite-jdbc" },
   sqlserver = { "com/microsoft/sqlserver/mssql-jdbc" },
   oracle = { "com/oracle/database/jdbc/ojdbc17", "com/oracle/database/jdbc/ojdbc11", "com/oracle/database/jdbc/ojdbc8" },
+  db2 = { "com/ibm/db2/jcc" },
 }
 
 local clients = {} -- running ones
 
-local function on_classpath(class_paths, artifact)
+--- The jar of `artifact` ("org/postgresql/postgresql") among `class_paths`.
+function M.on_classpath(class_paths, artifact)
   for _, path in ipairs(class_paths) do
     if vim.fs.basename(path):find("^" .. vim.pesc(vim.fs.basename(artifact)) .. "%-%d.*%.jar$") then
       return path
@@ -27,20 +28,34 @@ local function on_classpath(class_paths, artifact)
   end
 end
 
-local function newest_in_m2(artifact)
-  local best, best_key
+--- The jar of an artifact in ~/.m2, if it is there.
+function M.in_m2(artifact, version)
   local base = vim.fs.normalize("~/.m2/repository/" .. artifact)
-  for version in vim.fs.dir(base) do
-    local jar = ("%s/%s/%s-%s.jar"):format(base, version, vim.fs.basename(artifact), version)
-    -- numbers compare as numbers once they are equally long
-    local key = version:gsub("%d+", function(number)
-      return ("%010d"):format(tonumber(number))
-    end)
-    if vim.uv.fs_stat(jar) and (not best or key > best_key) then
-      best, best_key = jar, key
+  local jar = ("%s/%s/%s-%s.jar"):format(base, version, vim.fs.basename(artifact), version)
+  return vim.uv.fs_stat(jar) and jar or nil
+end
+
+--- The versions of an artifact whose jar is in ~/.m2, newest first.
+function M.versions_in_m2(artifact)
+  local versions, keys = {}, {}
+  for version in vim.fs.dir(vim.fs.normalize("~/.m2/repository/" .. artifact)) do
+    if M.in_m2(artifact, version) then
+      table.insert(versions, version)
+      -- numbers compare as numbers once they are equally long
+      keys[version] = version:gsub("%d+", function(number)
+        return ("%010d"):format(tonumber(number))
+      end)
     end
   end
-  return best
+  table.sort(versions, function(a, b)
+    return keys[a] > keys[b]
+  end)
+  return versions
+end
+
+local function newest_in_m2(artifact)
+  local version = M.versions_in_m2(artifact)[1]
+  return version and M.in_m2(artifact, version)
 end
 
 --- The class path entries for `url`: the driver the project uses, else the
@@ -56,7 +71,7 @@ function M.driver(url, class_paths)
   end
   for _, find in ipairs({
     function(artifact)
-      return on_classpath(class_paths, artifact)
+      return M.on_classpath(class_paths, artifact)
     end,
     newest_in_m2,
   }) do
@@ -66,7 +81,7 @@ function M.driver(url, class_paths)
         local paths = { jar }
         if dialect == "sqlite" then -- some versions cannot do without it
           local slf4j = "org/slf4j/slf4j-api"
-          table.insert(paths, on_classpath(class_paths, slf4j) or newest_in_m2(slf4j))
+          table.insert(paths, M.on_classpath(class_paths, slf4j) or newest_in_m2(slf4j))
         end
         return paths
       end
@@ -79,11 +94,12 @@ function M.driver(url, class_paths)
     )
 end
 
--- Compiles the helper, once per JDK and version of its source.
+-- Compiles a helper, once per JDK, version of its source and what it needs.
 -- `on_done(class_dir)` or `on_done(nil, message)`.
-local function ensure_compiled(root, javac, on_done)
+local function ensure_compiled(root, helper, javac, on_done)
+  local needs = helper.needs and table.concat(helper.needs, ":") or ""
   local classes = require("config.database.files").path(root, "database/helper/x"):sub(1, -2)
-    .. vim.fn.sha256(SOURCE .. javac):sub(1, 16)
+    .. vim.fn.sha256(helper.source .. javac .. needs):sub(1, 16)
   if vim.uv.fs_stat(classes) then
     on_done(classes)
     return
@@ -91,9 +107,9 @@ local function ensure_compiled(root, javac, on_done)
   -- renamed when complete, so a killed javac leaves nothing half-done behind
   local work = classes .. "." .. vim.uv.hrtime()
   vim.fn.mkdir(work, "p")
-  local source = work .. "/" .. MAIN_CLASS .. ".java"
-  vim.fn.writefile(vim.split(SOURCE, "\n"), source)
-  local command = { javac, "-encoding", "UTF-8", "-nowarn", "-d", work, source }
+  local source = work .. "/" .. helper.main .. ".java"
+  vim.fn.writefile(vim.split(helper.source, "\n"), source)
+  local command = { javac, "-encoding", "UTF-8", "-nowarn", "-cp", needs, "-d", work, source }
   local started, err = pcall(
     vim.system,
     command,
@@ -101,7 +117,7 @@ local function ensure_compiled(root, javac, on_done)
     vim.schedule_wrap(function(result)
       if result.code ~= 0 then
         vim.fn.delete(work, "rf")
-        on_done(nil, "The JDBC helper does not compile: " .. vim.trim(result.stdout .. result.stderr))
+        on_done(nil, "The database helper does not compile: " .. vim.trim(result.stdout .. result.stderr))
         return
       end
       vim.uv.fs_rename(work, classes)
@@ -173,7 +189,7 @@ local function on_line(client, line)
   end
 end
 
-local function start(java, class_paths, cwd, on_exit)
+local function start(java, main, class_paths, cwd, on_exit)
   local client = setmetatable({ last_id = 0, pending = {} }, Client)
   local partial, errors = {}, ""
   local started, process = pcall(
@@ -184,7 +200,7 @@ local function start(java, class_paths, cwd, on_exit)
       "-Duser.language=en", -- sql.locate reads the messages
       "-cp",
       table.concat(class_paths, ":"),
-      MAIN_CLASS,
+      main,
     },
     {
       cwd = cwd,
@@ -231,43 +247,52 @@ local function start(java, class_paths, cwd, on_exit)
   return client
 end
 
+--- Compiles `helper`, { main, source, needs = jars it compiles against }, with the
+--- JDK of the project. `on_done(java, class_dir)` or `on_done(nil, message)`.
+function M.compile(root, helper, info, on_done)
+  local jdk = info and info.jdkHome
+  local home = type(jdk) == "string" and jdk ~= "" and jdk .. "/bin/" or ""
+  ensure_compiled(root, helper, home .. "javac", function(classes, problem)
+    on_done(classes and home .. "java", classes or problem)
+  end)
+end
+
+--- Starts `helper` with `class_paths` and sends it "connect" with `arguments`.
+--- `options` and `on_done` as for connect().
+function M.open(root, helper, class_paths, options, arguments, on_done)
+  M.compile(root, helper, options.info, function(java, classes)
+    if not java then
+      on_done(nil, classes)
+      return
+    end
+    local client, problem =
+      start(java, helper.main, vim.list_extend({ classes }, class_paths), options.cwd, options.on_exit)
+    if not client then
+      on_done(nil, problem)
+      return
+    end
+    client:request("connect", arguments, function(result)
+      if result.error then
+        client:close()
+        on_done(nil, result.error)
+      else
+        on_done(client, result)
+      end
+    end, 5)
+  end)
+end
+
 --- Opens a connection. `options`: { url, user, password, driver, read_only,
 --- cwd, info = projectClasspath response or nil, on_exit(message) }.
 --- `on_done(client, result)` or `on_done(nil, message)`.
 function M.connect(root, options, on_done)
-  local info = options.info or {}
-  local class_paths, problem = M.driver(options.url, info.classPaths or {})
+  local class_paths, problem = M.driver(options.url, (options.info or {}).classPaths or {})
   if not class_paths then
     on_done(nil, problem)
     return
   end
-  local home = type(info.jdkHome) == "string" and info.jdkHome ~= "" and info.jdkHome .. "/bin/" or ""
-  ensure_compiled(root, home .. "javac", function(classes, compile_problem)
-    if not classes then
-      on_done(nil, compile_problem)
-      return
-    end
-    local client, start_problem =
-      start(home .. "java", vim.list_extend({ classes }, class_paths), options.cwd, options.on_exit)
-    if not client then
-      on_done(nil, start_problem)
-      return
-    end
-    local read_only = options.read_only and 1 or 0
-    client:request(
-      "connect",
-      { options.url, options.user, options.password, options.driver, read_only },
-      function(result)
-        if result.error then
-          client:close()
-          on_done(nil, result.error)
-        else
-          on_done(client, result)
-        end
-      end,
-      5
-    )
-  end)
+  local arguments = { options.url, options.user, options.password, options.driver, options.read_only and 1 or 0 }
+  M.open(root, JDBC, class_paths, options, arguments, on_done)
 end
 
 --- Leaves no process behind when Neovim exits.

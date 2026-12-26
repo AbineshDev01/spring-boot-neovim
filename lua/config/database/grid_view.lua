@@ -17,6 +17,11 @@ function M.is_numeric(column)
   return NUMERIC[column.jdbc] or false
 end
 
+--- Whether sorting `tab` only changes the order of the rows on display.
+function M.sorts_rows(tab)
+  return not tab.table or tab.connection.type.sorts_rows or false
+end
+
 local function width_of(text)
   return text:find("[\128-\255]") and vim.api.nvim_strwidth(text) or #text
 end
@@ -186,7 +191,7 @@ local function status(tab)
   if result.more or tab.offset > 0 then
     text = ("rows %d–%d%s"):format(tab.offset + 1, tab.offset + rows, result.more and " of more" or "")
   end
-  if tab.sort and not tab.table and (result.more or tab.offset > 0) then
+  if tab.sort and M.sorts_rows(tab) and (result.more or tab.offset > 0) then
     text = text .. " (only these sorted)"
   end
   return text .. "  " .. duration(result.ms)
@@ -208,7 +213,7 @@ function M.winbar(tabs, current, connection)
   end
   local notes = {}
   if current.where then
-    table.insert(notes, "where " .. current.where)
+    table.insert(notes, connection.type.filter_prompt .. current.where)
   end
   local pending = edit.count(current)
   if pending > 0 then
