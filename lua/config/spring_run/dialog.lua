@@ -2,13 +2,11 @@
 -- the selected one on the right. Every change is saved right away.
 
 local env_file = require("config.spring_run.env_file")
+local form = require("config.spring_run.form")
 local store = require("config.spring_run.store")
 local prompts = require("config.spring_run.prompts")
 
 local M = {}
-
-local ns = vim.api.nvim_create_namespace("spring-boot-configs")
-local LABEL_WIDTH = 20
 
 -- { root, configs, text = file content they came from, index, list = { buf, win }, form = { buf, win, rows }, reveal }
 local ui = nil
@@ -32,16 +30,6 @@ local function unique_name(base)
 end
 
 -- -- Rendering -------------------------------------------------------------
-
-local function set_lines(buf, lines, marks)
-  vim.bo[buf].modifiable = true
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.bo[buf].modifiable = false
-  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  for _, mark in ipairs(marks) do
-    vim.api.nvim_buf_set_extmark(buf, ns, mark[1] - 1, mark[2], { end_col = mark[3], hl_group = mark[4] })
-  end
-end
 
 -- Form rows: { label, value, placeholder, env = key, edit = fn (in a
 -- coroutine; may return a function to call once the change is saved) }
@@ -154,6 +142,7 @@ local function form_rows(c)
       value = (not ui.reveal and env_file.is_secret(key, value)) and "••••••••" or value,
       placeholder = "(empty)",
       env = key,
+      group = "Identifier",
       edit = function()
         local entered = prompts.input({ prompt = key .. "=", default = value })
         if entered then
@@ -166,23 +155,12 @@ local function form_rows(c)
 end
 
 local function render_form()
-  local lines, marks = {}, {}
-  ui.form.rows = {}
+  ui.form.rows = config() and form_rows(config()) or {}
   if config() then
-    ui.form.rows = form_rows(config())
-    for i, row in ipairs(ui.form.rows) do
-      local label = " " .. row.label .. string.rep(" ", LABEL_WIDTH - vim.fn.strdisplaywidth(row.label)) .. " "
-      local value = (row.value ~= "" and row.value or row.placeholder or ""):gsub("\n", " ")
-      lines[i] = label .. value
-      table.insert(marks, { i, 0, #label, row.env and "Identifier" or "Function" })
-      if row.value == "" or not row.edit then
-        table.insert(marks, { i, #label, #lines[i], "Comment" })
-      end
-    end
+    form.set_rows(ui.form.buf, ui.form.rows)
   else
-    lines = { "", "  No configurations yet — press a to add one" }
+    form.set_lines(ui.form.buf, { "", "  No configurations yet — press a to add one" }, {})
   end
-  set_lines(ui.form.buf, lines, marks)
 end
 
 local function render()
@@ -198,7 +176,7 @@ local function render()
   for i in ipairs(lines) do
     marks[i] = { i, 1, 4, "DiagnosticOk" }
   end
-  set_lines(ui.list.buf, lines, marks)
+  form.set_lines(ui.list.buf, lines, marks)
   if #lines > 0 then
     vim.api.nvim_win_set_cursor(ui.list.win, { ui.index, 0 })
   end
@@ -362,40 +340,13 @@ end
 -- -- Windows ---------------------------------------------------------------
 
 local function pane(opts)
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].filetype = "spring-boot-configs"
-  local win = vim.api.nvim_open_win(buf, opts.focus, {
-    relative = "editor",
-    row = opts.row,
-    col = opts.col,
-    width = opts.width,
-    height = opts.height,
-    style = "minimal",
-    border = "rounded",
-    title = opts.title,
-    footer = opts.footer,
-  })
-  vim.wo[win].cursorline = true
-  vim.wo[win].wrap = false
-  vim.api.nvim_create_autocmd("WinClosed", {
-    pattern = tostring(win),
-    once = true,
-    callback = function()
-      vim.schedule(function()
-        if ui and (ui.list.win == win or ui.form.win == win) then
-          M.close()
-        end
-      end)
-    end,
-  })
-  return { buf = buf, win = win }
-end
-
-local function map(buf, maps)
-  for keys, fn in pairs(maps) do
-    vim.keymap.set("n", keys, fn, { buffer = buf, silent = true, nowait = true })
+  opts.filetype = "spring-boot-configs"
+  opts.on_closed = function(win)
+    if ui and (ui.list.win == win or ui.form.win == win) then
+      M.close()
+    end
   end
+  return form.pane(opts)
 end
 
 -- Offers to open the file that cannot be parsed, at the error.
@@ -461,14 +412,14 @@ function M.open(root, name)
     ui.reveal = not ui.reveal
     render_form()
   end
-  map(ui.list.buf, vim.tbl_extend("force", shared, {
+  form.map(ui.list.buf, vim.tbl_extend("force", shared, {
     ["<CR>"] = focus("form"),
     ["<Tab>"] = focus("form"),
     l = focus("form"),
     c = copy,
     x = delete,
   }))
-  map(ui.form.buf, vim.tbl_extend("force", shared, {
+  form.map(ui.form.buf, vim.tbl_extend("force", shared, {
     ["<CR>"] = edit,
     ["<2-LeftMouse>"] = edit,
     ["<Tab>"] = focus("list"),

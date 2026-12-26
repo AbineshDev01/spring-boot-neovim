@@ -5,20 +5,35 @@ local lsp = require("config.spring_run.lsp")
 
 local M = {}
 
-function M.select(items, opts)
-  local co = coroutine.running()
-  vim.ui.select(items, opts, function(choice)
-    coroutine.resume(co, choice)
+-- Waits for what `ask(callback)` calls back with, which may be right away.
+local function await(ask)
+  local co, answered, answer = coroutine.running(), false, nil
+  ask(function(value)
+    if coroutine.running() == co then
+      answered, answer = true, value
+      return
+    end
+    local ok, problem = coroutine.resume(co, value)
+    if not ok then
+      error(debug.traceback(co, problem), 0) -- it would be lost otherwise
+    end
   end)
+  if answered then
+    return answer
+  end
   return coroutine.yield()
 end
 
-function M.input(opts)
-  local co = coroutine.running()
-  vim.ui.input(opts, function(text)
-    coroutine.resume(co, text)
+function M.select(items, opts)
+  return await(function(callback)
+    vim.ui.select(items, opts, callback)
   end)
-  return coroutine.yield()
+end
+
+function M.input(opts)
+  return await(function(callback)
+    vim.ui.input(opts, callback)
+  end)
 end
 
 --- The discovered Spring Boot main classes of the project at `root`.

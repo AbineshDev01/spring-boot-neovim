@@ -122,6 +122,15 @@ local function build_rows()
     if used.url ~= source.url or not vim.deep_equal(used.profiles, source.profiles) then
       table.insert(warnings, "configuration changed, reconnect (d)")
     end
+    for _, field in ipairs({ "url", "user", "password" }) do
+      if not connection and source.missing[field] then
+        table.insert(warnings, source.missing[field] .. " is not set (e)")
+        break
+      end
+    end
+    if source.unlinked then
+      table.insert(warnings, source.link.prefix .. " not found (e)")
+    end
     if connection and connection.dirty then
       table.insert(warnings, "● uncommitted changes")
     end
@@ -293,40 +302,24 @@ local function refresh_all(row)
   end
 end
 
-local function taken(name)
-  return database.find_source(ui.ctx, name) ~= nil
-end
-
 local function add_source()
-  local ctx = ui.ctx
-  sources.edit(ctx.root, nil, taken, function()
-    database.refresh_sources(ctx)
-  end)
+  require("config.database.source_form").add(ui.ctx)
 end
 
 local function edit_source(row)
-  local ctx, source = ui.ctx, row.source
-  if source.kind == "spring" then
-    vim.notify(source.name .. " comes from the application's properties, change it there")
-    return
-  end
-  database.disconnect(ctx, source.name, function()
-    sources.edit(ctx.root, source, taken, function(name)
-      if name ~= source.name then
-        require("config.database.console").renamed(ctx, source.name, name)
-        ctx.active = ctx.active == source.name and name or ctx.active
-      end
-      ctx.passwords[source.name] = nil
-      database.refresh_sources(ctx)
-    end)
-  end)
+  require("config.database.source_form").open(ui.ctx, row.source.name)
 end
 
 local function delete_source(row)
   local ctx, source = ui.ctx, row.source
-  if source.kind == "spring" then
+  if not source.entry then
     vim.notify(source.name .. " comes from the application's properties, remove it there")
-  elseif vim.fn.confirm("Delete the data source " .. source.name .. "?", "&Delete\n&Cancel", 2) == 1 then
+    return
+  end
+  local automatic = source.group and not source.group.profile and require("config.database.project").is_listed(source.group)
+  local question = automatic and "Forget the changes to %s? It stays, as the application's properties have it."
+    or "Delete the data source %s?"
+  if vim.fn.confirm(question:format(source.name), "&Delete\n&Cancel", 2) == 1 then
     database.disconnect(ctx, source.name, function()
       sources.store(ctx.root, source.name, nil)
       ctx.active = ctx.active ~= source.name and ctx.active or nil
@@ -420,8 +413,8 @@ local KEYS = {
     end,
     "Refresh",
   },
-  { "a", add_source, "Add a data source" },
-  { "e", on("source", edit_source), "Edit the data source" },
+  { "a", add_source, "Add a data source, new or from the project" },
+  { "e", on("source", edit_source), "Settings of the data source" },
   { "x", on("source", delete_source), "Delete the data source" },
   {
     "d",

@@ -61,7 +61,10 @@ function M.await(method, params, root)
   M.request(method, params, function(err, result)
     -- scheduled: without a client this callback fires before the yield below
     vim.schedule(function()
-      coroutine.resume(co, err, result)
+      local ok, problem = coroutine.resume(co, err, result)
+      if not ok then
+        error(debug.traceback(co, problem), 0) -- it would be lost otherwise
+      end
     end)
   end, root)
   return coroutine.yield()

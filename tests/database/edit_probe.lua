@@ -186,9 +186,18 @@ check(vim.deep_equal(types, { "integer", "real", "text", "6", "2.5", "7" }), "ty
 T.confirms = { 1 }
 T.press("tree", "x", "lite")
 check(wait(function() return not T.row("tree", "lite") end, 3000) and not table.concat(vim.fn.readfile(T.root .. "/.java-analyzer/data-sources.json")):find("lite"), "x deletes the source")
-T.inputs, T.choices = { "shop2", true, true }, { "Read-only" }
 T.press("tree", "e", "shop")
-check(wait(function() return T.row("tree", "shop2") end, 5000) and not database.connection(ctx), "e edits it", T.lines("tree"))
+local function form(keys, label)
+  if label then vim.fn.search("^ " .. label) end
+  vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
+  vim.wait(50)
+end
+T.inputs = { "shop2" }
+form("<CR>", "Name")
+wait(function() return T.row("tree", "shop2") end, 5000)
+form("<CR>", "Access")
+form("q")
+check(T.row("tree", "shop2") and not database.connection(ctx), "e edits it", T.lines("tree"))
 T.press("tree", "<CR>", "shop2")
 check(wait(function() local c = database.connection(ctx) return c and c.read_only end), "opened as edited")
 T.press("tree", "d", "shop2")

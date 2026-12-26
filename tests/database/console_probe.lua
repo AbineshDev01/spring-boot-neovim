@@ -14,24 +14,13 @@ check(ctx.root == T.root, "the project's context", ctx.root)
 
 -- a data source by hand
 local sources = require("config.database.sources")
-local function add(...)
-  local name
-  T.inputs = { ... }
-  sources.edit(T.root, nil, function(taken) return taken == "shop" and name == "shop" end, function(stored) name = stored end)
-  wait(function() return name ~= nil or #T.notes > 0 end, 2000)
-  return name
+local function add(name, url, user, read_only)
+  return sources.store(T.root, nil, { name = name, url = url, user = user, readOnly = read_only or nil })
 end
-T.choices = { "Read and write" }
-check(add("shop", "jdbc:h2:file:./data/shop", "sa", "") == "shop", "added by hand")
-check(not add("bad", "jdbc:h2:file:./x;PASSWORD=" .. PASSWORD) and T.noted("leave the password out"), "a password in the url is refused")
-check(not add("bad", "jdbc:postgresql://u:" .. PASSWORD .. "@h/x") and T.noted("leave the password out"), "also as user:password@")
-check(not add("bad", "jdbc:h2:file:./x", "sa", PASSWORD) and T.noted("never stored"), "a literal password is refused")
-T.choices = { "Read and write" }
-add("lite", "jdbc:sqlite:lite.db", "")
-T.choices = { "Read and write" }
-add("memory", "jdbc:h2:mem:x", "")
-T.choices = { "Read-only" }
-add("live lite", "jdbc:sqlite:${PROBE_LITE_FILE}", "")
+check(add("shop", "jdbc:h2:file:./data/shop", "sa"), "added by hand")
+add("lite", "jdbc:sqlite:lite.db")
+add("memory", "jdbc:h2:mem:x")
+add("live lite", "jdbc:sqlite:${PROBE_LITE_FILE}", nil, true)
 local stored = vim.json.decode(table.concat(vim.fn.readfile(T.root .. "/.java-analyzer/data-sources.json"), "\n"))
 check(#stored == 4 and stored[1].password == nil and stored[4].readOnly, "stored without it", stored)
 

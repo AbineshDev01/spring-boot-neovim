@@ -3,18 +3,27 @@
 -- <root>/.java-analyzer/data-sources.json:
 --
 --   [{ "name": "local", "url": "jdbc:...", "user": "app",
---      "password": "${DB_PASSWORD}", "readOnly": false }]
+--      "password": "${DB_PASSWORD}", "driver": null, "readOnly": false,
+--      "envFile": ".env" },
+--    { "name": "shop", "link": { "module": "shop", "prefix":
+--      "spring.datasource", "profile": "prod" }, "user": "reader" }]
 --
--- A password in there is always a reference to an environment variable.
+-- With a `link`, what the entry does not say comes from the project's
+-- application*.yml / .properties. A password in there is always a reference to
+-- a variable.
 --
--- source: { name, kind = "spring" | "manual", url, user, password (maybe
---           ${...}), ask_password, driver, read_only, profiles, module,
---           uri = a file of the application, cwd }
+-- source: { name, kind = "spring" | "manual", url, user, password, driver =
+--           with their variables filled in, raw = as written, places = where
+--           in the project, missing = field -> variable that is not set,
+--           ask_password, read_only, profiles, module, uri = a file of the
+--           application, cwd, entry = as stored, link, group, lookup }
 
 local environment = require("config.spring_run.environment")
 local files = require("config.database.files")
 local lsp = require("config.spring_run.lsp")
 local process = require("config.spring_run.process")
+local project = require("config.database.project")
+local variables = require("config.database.variables")
 
 local M = {}
 
@@ -24,6 +33,10 @@ local REFERENCE = "^%${[%a_][%w_]*}$"
 function M.is_production(source)
   local names = { source.name }
   vim.list_extend(names, source.profiles or {})
+  local host = (source.url or ""):match("//([^?;]*)") or ""
+  if not host:find("localhost", 1, true) and not host:find("127.0.0.1", 1, true) then
+    table.insert(names, host)
+  end
   local text = table.concat(names, " "):lower()
   -- "product-service" and "delivery" are not
   text = text:gsub("production", "prod "):gsub("product", ""):gsub("deliver", ""):gsub("alive", "")
@@ -49,263 +62,166 @@ function M.shown_url(url)
   return (url:gsub("[?;].*$", ""):gsub("//[^/@]*@", "//"):gsub("^(jdbc:oracle:%w+:)[^@]*@", "%1@"))
 end
 
--- -- Placeholders ----------------------------------------------------------
-
---- Fills in ${NAME} from Neovim's environment. The language server has done so
---- for Spring's properties: what is left there it could not resolve. Returns
---- the text and the name of a variable that is not set, if any.
-function M.resolve(text)
-  local missing
-  text = text:gsub("%${([^}]*)}", function(name)
-    missing = missing or (not vim.env[name] and name) or nil
-    return vim.env[name]
-  end)
-  return text, missing
-end
-
--- -- Spring ----------------------------------------------------------------
-
--- Below spring.datasource, these are connection pools, not data sources.
-local POOLS = { hikari = true, tomcat = true, dbcp2 = true, oracleucp = true, xa = true, embedded = true }
-local FIELDS = { url = "url", jdbcurl = "url", username = "user", password = "password", driverclassname = "driver" }
-
-local function parse_spring(root, uri, result)
-  local groups = {}
-  for _, property in ipairs(result.properties or {}) do
-    local parts = vim.split(property.key:gsub("^spring%.datasource%.", ""), ".", { plain = true })
-    local field = FIELDS[table.remove(parts):gsub("[-_]", ""):lower()]
-    local pooled = POOLS[parts[#parts]]
-    if pooled then
-      table.remove(parts)
-    end
-    if field and #parts <= 1 then
-      local name = parts[1] or ""
-      groups[name] = groups[name] or {}
-      -- the plain property wins over the pool's
-      if not pooled or not groups[name][field] then
-        groups[name][field] = property
-      end
-    end
-  end
-  local module = result.module ~= vim.NIL and result.module or nil
-  local config = environment.config(root)
-  if config and module and config.module ~= module then
-    config = nil
-  end
-  local sources = {}
-  for name, group in pairs(groups) do
-    local function value(field)
-      local text = group[field] and group[field].value
-      return type(text) == "string" and text or nil
-    end
-    if value("url") then
-      table.insert(sources, {
-        name = (module or "spring") .. (name ~= "" and "." .. name or ""),
-        kind = "spring",
-        uri = uri,
-        url = value("url"),
-        user = value("user"),
-        password = value("password"),
-        driver = value("driver"),
-        profiles = result.activeProfiles or {},
-        module = module,
-        cwd = config and process.working_directory(root, config) or root,
-      })
-    end
-  end
-  table.sort(sources, function(a, b)
-    return a.name < b.name
-  end)
-  return sources
-end
-
-local unsupported = false
-
---- The data sources of the application `uri` belongs to, for the active
---- profile. `callback(sources)`.
-function M.from_spring(root, uri, callback)
-  environment.sync(root) -- which profiles, arguments and variables count
-  local params = { uri = uri, prefix = "spring.datasource" }
-  lsp.request("java-analyzer/springEnvironment", params, function(err, result)
-    -- a server from before this request: said once, not on every refresh
-    unsupported = type(err) == "table" and err.code == -32601
-    callback(result and parse_spring(root, uri, result) or {})
-  end, root)
-end
-
--- One file per application, as their data sources can differ.
-local function applications(root, callback)
-  lsp.request("java-analyzer/springBootMainClasses", {}, function(_, result)
-    local uris, seen = {}, {}
-    for _, entry in ipairs(result and result.mainClasses or {}) do
-      if not seen[entry.module] then
-        seen[entry.module] = true
-        table.insert(uris, vim.startswith(entry.file, "file:") and entry.file or vim.uri_from_fname(entry.file))
-      end
-    end
-    callback(uris)
-  end, root)
-end
-
--- -- By hand ---------------------------------------------------------------
+-- -- Stored -----------------------------------------------------------------
 
 local function manual_path(root)
   return files.path(root, "data-sources.json")
 end
 
-local function read_manual(root)
+--- The stored entries as they are, or nil when the file is broken.
+function M.stored(root)
   local entries, err = files.read_list(manual_path(root))
   if not entries then
     vim.notify(err, vim.log.levels.ERROR)
     return nil
   end
-  return entries
-end
-
-local function manual(root)
-  local sources = {}
-  for _, entry in ipairs(read_manual(root) or {}) do
-    if type(entry) == "table" and type(entry.name) == "string" and type(entry.url) == "string" then
-      local reference = type(entry.password) == "string" and entry.password:match(REFERENCE)
-      table.insert(sources, {
-        name = entry.name,
-        kind = "manual",
-        url = entry.url,
-        user = entry.user,
-        password = reference,
-        ask_password = entry.user ~= nil and not reference,
-        read_only = entry.readOnly == true,
-        cwd = root,
-      })
-    end
-  end
-  return sources
+  return vim.tbl_filter(function(entry)
+    return type(entry) == "table" and type(entry.name) == "string"
+  end, entries)
 end
 
 --- Replaces the stored entry called `name` (nil: adds one) by `entry` (nil:
 --- deletes it). Returns whether it is stored.
 function M.store(root, name, entry)
-  local entries = read_manual(root)
+  local entries = M.stored(root)
   if not entries then
     return false -- never overwrite what cannot be read
   end
-  entries = vim.tbl_filter(function(other)
-    return other.name ~= name
-  end, entries)
-  table.insert(entries, entry)
+  local at = #entries + 1
+  for i, other in ipairs(entries) do
+    if other.name == name then
+      at = i
+      table.remove(entries, i)
+      break
+    end
+  end
+  if entry then
+    table.insert(entries, at, entry)
+  end
   local json = #entries == 0 and "[]" or vim.json.encode(entries, { indent = "  ", sort_keys = true })
   return files.write(manual_path(root), json .. "\n")
 end
 
---- All data sources. `callback(sources, hint)`: `hint` says why the Spring ones
---- are missing.
+--- Whether a password may be stored: only as a reference to a variable.
+function M.is_reference(text)
+  return text:find(REFERENCE) ~= nil
+end
+
+M.has_password = has_password
+
+-- -- Building ---------------------------------------------------------------
+
+--- A source from a stored entry, a group of the project (see project.lua), or
+--- an entry on top of the group it is linked to.
+function M.build(root, entry, group, properties)
+  entry = entry or {}
+  local config = environment.config(root)
+  if config and group and group.module and config.module ~= group.module then
+    config = nil
+  end
+  local source = {
+    name = entry.name or project.name(group),
+    kind = group and "spring" or "manual",
+    entry = entry.name and entry or nil,
+    link = entry.link or group and { module = group.module, prefix = group.prefix },
+    group = group,
+    uri = group and group.uri,
+    module = group and group.module,
+    profiles = group and (group.profile and { group.profile } or group.active) or {},
+    read_only = entry.readOnly == true,
+    env_file = entry.envFile,
+    cwd = config and group and process.working_directory(root, config) or root,
+    raw = {},
+    places = {},
+    missing = {},
+  }
+  source.lookup = variables.lookup(root, source, properties)
+  for _, field in ipairs({ "url", "user", "password", "driver" }) do
+    local own, theirs = entry[field], group and group.fields[field]
+    if field == "password" and own and not M.is_reference(own) then
+      own = nil -- somebody typed one into the file
+    end
+    local raw = own or theirs and theirs.raw
+    if field == "password" and entry.askPassword then
+      raw = nil
+    end
+    if raw and raw ~= "" then
+      source.raw[field] = raw
+      source.places[field] = not own and theirs.place or nil
+      source[field], source.missing[field] = variables.resolve(raw, source.lookup)
+    end
+  end
+  source.ask_password = entry.askPassword or (source.user ~= nil and not source.password and (not group or entry.user ~= nil))
+  return source
+end
+
+local unsupported = false
+
+local function same_link(link, group)
+  return link.prefix == group.prefix and (link.module or "") == (group.module or "")
+end
+
+--- All data sources. `callback(sources, hint, choices)`: `hint` says why the
+--- project's are missing, `choices` are the groups that can be linked to.
 function M.list(root, callback)
-  local sources = manual(root)
-  if not lsp.client(root) then
-    callback(sources, "Spring: open a Java file first")
-    return
-  elseif unsupported then
-    callback(sources, "Spring: language server too old")
-    return
-  end
-  applications(root, function(uris)
-    local names = {}
-    for _, source in ipairs(sources) do
-      names[source.name] = true
-    end
-    local spring, left = {}, #uris
-    if left == 0 then
-      callback(sources, "Spring: no application found")
-    end
-    for i, uri in ipairs(uris) do
-      M.from_spring(root, uri, function(found)
-        spring[i] = found
-        left = left - 1
-        if left == 0 then
-          for _, source in ipairs(vim.iter(spring):flatten():totable()) do
-            source.name = names[source.name] and source.name .. " (Spring)" or source.name
-            names[source.name] = true
-            table.insert(sources, source)
-          end
-          callback(sources)
-        end
-      end)
-    end
-  end)
-end
-
--- -- The dialog ------------------------------------------------------------
-
--- Must run in a coroutine; nil when cancelled.
-local function ask(prompt, default)
-  local co = coroutine.running()
-  vim.ui.input({ prompt = prompt, default = default }, function(text)
-    vim.schedule(function()
-      coroutine.resume(co, text)
-    end)
-  end)
-  local text = coroutine.yield()
-  return text and vim.trim(text)
-end
-
---- Asks for a data source, starting from `source`, and stores it.
---- `taken(name)`: whether another one has that name. `on_done(name)`.
-function M.edit(root, source, taken, on_done)
-  local function reject(message)
-    vim.fn.histdel("input", -1) -- could be a password, and history is saved
-    vim.notify(message, vim.log.levels.ERROR)
-  end
   coroutine.wrap(function()
-    local old = source or { url = "jdbc:" }
-    local name = ask("Name: ", old.name)
-    if not name or name == "" then
-      return
-    elseif name ~= old.name and taken(name) then
-      vim.notify("There already is a data source called " .. name, vim.log.levels.ERROR)
-      return
+    local entries = M.stored(root) or {}
+    local hint, uris
+    local groups, properties, choices = {}, {}, {}
+    if not lsp.client(root) then
+      hint = "Spring: open a Java file first"
+    elseif unsupported then
+      hint = "Spring: language server too old"
+    else
+      environment.sync(root) -- which profiles, arguments and variables count
+      uris = project.applications(root)
+      hint = #uris == 0 and "Spring: no application found" or nil
     end
-    local url = ask("JDBC url: ", old.url)
-    if not url or url == "" then
-      return
-    elseif not url:find("^jdbc:%w+:") then
-      reject("A JDBC url looks like jdbc:postgresql://localhost:5432/shop")
-      return
-    elseif has_password(url) then
-      reject("Not stored: leave the password out of the url, it is asked for when connecting")
-      return
-    end
-    local user = ask("User (empty: none): ", old.user)
-    if not user then
-      return
-    end
-    local password
-    if user ~= "" then
-      password = ask("Password as ${ENV_VAR} (empty: ask when connecting): ", old.password)
-      if not password then
-        return
-      elseif password ~= "" and not password:find(REFERENCE) then
-        reject("Passwords are never stored: name an environment variable as ${DB_PASSWORD}, or leave it empty")
-        return
+    for _, uri in ipairs(uris or {}) do
+      local found, values, others = project.read(root, uri)
+      unsupported = not found and values == true
+      for _, group in ipairs(found or {}) do
+        properties[group.module or ""] = values
+        table.insert(groups, group)
+        table.insert(choices, group)
+      end
+      -- what a profile that is not active would connect to
+      for prefix, names in vim.spairs(others or {}) do
+        for name in vim.spairs(names) do
+          for _, group in ipairs(project.read(root, uri, name) or {}) do
+            if group.prefix == prefix then
+              table.insert(choices, group)
+            end
+          end
+        end
       end
     end
-    local co = coroutine.running()
-    local choices = old.read_only and { "Read-only", "Read and write" } or { "Read and write", "Read-only" }
-    vim.ui.select(choices, { prompt = "Open it for:" }, function(choice)
-      vim.schedule(function()
-        coroutine.resume(co, choice)
-      end)
-    end)
-    local access = coroutine.yield()
-    local entry = {
-      name = name,
-      url = url,
-      user = user ~= "" and user or nil,
-      password = password ~= "" and password or nil,
-      readOnly = access == "Read-only",
-    }
-    if access and M.store(root, old.name, entry) then
-      on_done(name)
+
+    local sources, names, replaced = {}, {}, {}
+    for _, entry in ipairs(entries) do
+      local group
+      if entry.link then
+        group = vim.iter(choices):find(function(choice)
+          return same_link(entry.link, choice) and choice.profile == entry.link.profile
+        end)
+        if group and not group.profile then
+          replaced[group] = true
+        end
+      end
+      local source = M.build(root, entry, group, group and properties[group.module or ""])
+      source.unlinked = entry.link ~= nil and group == nil
+      names[source.name] = true
+      table.insert(sources, source)
     end
+    for _, group in ipairs(groups) do
+      if not replaced[group] and project.is_listed(group) then
+        local source = M.build(root, nil, group, properties[group.module or ""])
+        source.name = names[source.name] and source.name .. " (Spring)" or source.name
+        names[source.name] = true
+        table.insert(sources, source)
+      end
+    end
+    callback(sources, hint, choices)
   end)()
 end
 

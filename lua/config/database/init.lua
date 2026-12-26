@@ -64,8 +64,8 @@ end
 
 --- Finds the data sources again. `callback()` is optional.
 function M.refresh_sources(ctx, callback)
-  sources.list(ctx.root, function(list, hint)
-    ctx.sources, ctx.hint = list, hint
+  sources.list(ctx.root, function(list, hint, choices)
+    ctx.sources, ctx.hint, ctx.choices = list, hint, choices
     M.changed()
     if callback then
       callback()
@@ -130,16 +130,18 @@ end
 -- Fills in the placeholders of a source and asks for what is missing. Returns
 -- the connect options, or nil and why not ("" when the user cancelled).
 local function connect_options(ctx, source)
-  local options = { cwd = source.cwd, driver = source.driver }
-  local missing
+  if source.unlinked then
+    return nil, ("%s: %s is not in the project's configuration"):format(source.name, source.link.prefix)
+  elseif not source.url then
+    return nil, source.name .. " has no url yet, e in the database window edits it"
+  end
   for _, field in ipairs({ "url", "user" }) do
-    if source[field] then
-      options[field], missing = sources.resolve(source[field])
-      if missing then
-        return nil, ("%s: %s is not set (used in its %s)"):format(source.name, missing, field)
-      end
+    if source.missing[field] then
+      local text = "%s: %s is not set (used in its %s). e in the database window asks for it"
+      return nil, text:format(source.name, source.missing[field], field)
     end
   end
+  local options = { cwd = source.cwd, driver = source.driver, url = source.url, user = source.user }
   if sources.in_memory(options.url) then
     return nil,
       ("%s is an in-memory database: it only exists inside the running application, and connecting from here "):format(
@@ -150,10 +152,8 @@ local function connect_options(ctx, source)
   if file and vim.fn.confirm(file .. " does not exist. Create an empty database?", "&Create\n&Cancel", 2) ~= 1 then
     return nil, ""
   end
-  if source.password then
-    options.password, missing = sources.resolve(source.password)
-  end
-  if source.ask_password or ctx.ask[source.name] or missing then
+  options.password = source.password
+  if source.ask_password or ctx.ask[source.name] or source.missing.password then
     options.password = ctx.passwords[source.name]
     if not options.password then
       local prompt = ("Password of %s for %s: "):format(options.user or "?", source.name)
@@ -206,6 +206,47 @@ local function connect_error(source, options, message)
   return ("Cannot connect to %s: %s"):format(source.name, message)
 end
 
+-- Starts a client for `source` with the driver of the project.
+local function open_client(ctx, source, options, on_done)
+  local function start(info)
+    options.info = info
+    client.connect(ctx.root, options, on_done)
+  end
+  local any = source.uri and source or vim.iter(ctx.sources):find(function(other)
+    return other.uri
+  end)
+  if any and lsp.client(ctx.root) then
+    lsp.classpath(any.uri, start, "runtime", ctx.root)
+  else
+    start()
+  end
+end
+
+--- Tries whether `source` can be connected to. `callback(ok, message)`; no
+--- callback when the user cancelled.
+function M.test(ctx, source, callback)
+  local options, problem = connect_options(ctx, source)
+  if not options then
+    if problem ~= "" then
+      callback(false, problem)
+    end
+    return
+  end
+  options.on_exit = function() end
+  open_client(ctx, source, options, function(db, result)
+    if db then
+      -- answered when the process ends: it may have a database file locked
+      db.pending.closing = function()
+        callback(true, ("%s: connected to %s %s"):format(source.name, result.product, result.version))
+      end
+      db:close()
+    else
+      ctx.passwords[source.name] = nil
+      callback(false, connect_error(source, options, result))
+    end
+  end)
+end
+
 --- Connects a data source, whose definition is read again first: another
 --- profile may be active now. `callback(connection)` only comes on success.
 function M.connect(ctx, name, callback)
@@ -244,30 +285,19 @@ function M.connect(ctx, name, callback)
       M.changed()
       vim.notify(("Lost the connection to %s: %s"):format(name, message), vim.log.levels.ERROR)
     end
-    local function start(info)
-      options.info = info
-      client.connect(ctx.root, options, function(db, result)
-        if db then
-          finish(opened(ctx, source, options, db, result))
-        else
-          ctx.passwords[name] = nil -- it may have been the wrong one
-          local message = connect_error(source, options, result)
-          if options.user and not options.password then
-            ctx.ask[name] = true -- the application may get it from somewhere we do not see
-            message = message .. "\nIt was tried without a password; connecting again asks for one."
-          end
-          finish(nil, message)
-        end
-      end)
-    end
-    local any = source.uri and source or vim.iter(ctx.sources):find(function(other)
-      return other.uri
+    open_client(ctx, source, options, function(db, result)
+      if db then
+        finish(opened(ctx, source, options, db, result))
+        return
+      end
+      ctx.passwords[name] = nil -- it may have been the wrong one
+      local message = connect_error(source, options, result)
+      if options.user and not options.password then
+        ctx.ask[name] = true -- the application may get it from somewhere we do not see
+        message = message .. "\nIt was tried without a password; connecting again asks for one."
+      end
+      finish(nil, message)
     end)
-    if any and lsp.client(ctx.root) then
-      lsp.classpath(any.uri, start, "runtime", ctx.root)
-    else
-      start()
-    end
   end)
 end
 
