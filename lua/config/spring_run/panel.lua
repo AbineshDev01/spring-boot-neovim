@@ -65,6 +65,9 @@ local function write(entry, lines, pinned)
   if pinned then
     return
   end
+  for _, watcher in ipairs(entry.watchers or {}) do
+    vim.list_extend(watcher, lines)
+  end
   for _, line in ipairs(lines) do
     local seconds = run_log.startup_time(line)
     if seconds then
@@ -433,6 +436,33 @@ function M.port(root, name)
       return entry.port
     end
   end
+end
+
+--- Collects the output of the application on `port` from now on. The returned
+--- function ends that and returns the lines; nil when none runs there.
+function M.output_since(port)
+  for _, entry in ipairs(entries) do
+    if entry.proc and tostring(entry.port) == tostring(port) then
+      local lines = {}
+      entry.watchers = entry.watchers or {}
+      table.insert(entry.watchers, lines)
+      return function()
+        entry.watchers = vim.tbl_filter(function(other)
+          return other ~= lines
+        end, entry.watchers)
+        return vim.tbl_map(function(line)
+          return (line:gsub("\27%[[%d;]*m", ""))
+        end, lines)
+      end
+    end
+  end
+end
+
+--- The running applications: { root, config, port, url, debug, state }.
+function M.running()
+  return vim.tbl_filter(function(entry)
+    return entry.proc ~= nil
+  end, entries)
 end
 
 --- The dialog renamed a configuration: its tab goes with it.

@@ -1,5 +1,6 @@
--- Refactoring menu and Spring gutter icons. The implementation lives in
--- lua/config/java_refactor/ and lua/config/spring_gutter.lua.
+-- Tools for Java and Spring: refactoring menu, gutter icons, endpoints and
+-- .http requests. The implementation lives in lua/config/java_refactor/,
+-- lua/config/http/ and lua/config/spring_gutter.lua.
 return {
   {
     "neovim/nvim-lspconfig",
@@ -41,8 +42,30 @@ return {
         desc = "Refactor what is at the cursor",
       })
       require("config.spring_gutter").setup()
+      vim.filetype.add({ extension = { http = "http", rest = "http" } })
+      vim.api.nvim_create_autocmd("FileType", {
+        pattern = "http",
+        callback = function(event)
+          require("config.http.client").attach(event.buf)
+        end,
+      })
     end,
     keys = {
+      {
+        "<leader>ja",
+        function()
+          require("config.http.endpoints").list()
+        end,
+        desc = "API endpoints",
+      },
+      {
+        "<leader>jh",
+        function()
+          require("config.http.endpoints").open_request()
+        end,
+        desc = "HTTP request for this endpoint",
+        ft = "java",
+      },
       { "<leader>jf", "<cmd>JavaRefactor<cr>", desc = "Refactor this", ft = "java" },
       {
         "<leader>jg",

@@ -1,0 +1,200 @@
+-- The HTTP endpoints of the project: a list to search, and a ready request
+-- for each, written to <root>/http/<Controller>.http.
+
+local lsp = require("config.spring_run.lsp")
+local panel = require("config.spring_run.panel")
+
+local M = {}
+
+local function fetch(root, params, callback)
+  lsp.request("java-analyzer/springEndpoints", params, function(err, result)
+    if not err and result then
+      callback(result.endpoints)
+    end
+  end, root)
+end
+
+local function label(endpoint)
+  local methods = #endpoint.methods > 0 and table.concat(endpoint.methods, ",") or "ANY"
+  return ("%-7s %s%s   %s"):format(methods, endpoint.basePath or "", endpoint.path, endpoint.handler)
+end
+
+local function pick(endpoints, prompt, on_choice)
+  table.sort(endpoints, function(a, b)
+    return a.path == b.path and label(a) < label(b) or a.path < b.path
+  end)
+  vim.ui.select(endpoints, { prompt = prompt, format_item = label }, function(endpoint)
+    if endpoint then
+      on_choice(endpoint)
+    end
+  end)
+end
+
+-- -- The text of a request -------------------------------------------------
+
+local function encode(text)
+  return (tostring(text):gsub("[^%w%-._~{}]", function(c)
+    return ("%%%02X"):format(c:byte())
+  end))
+end
+
+local function pairs_of(parameters)
+  return table.concat(vim.tbl_map(function(parameter)
+    return encode(parameter.name) .. "=" .. encode(parameter.example)
+  end, parameters), "&")
+end
+
+--- The lines of a request for `endpoint`.
+function M.request(endpoint)
+  local by_place = { path = {}, query = {}, optional = {}, header = {}, cookie = {}, form = {}, part = {} }
+  for _, parameter in ipairs(endpoint.parameters or {}) do
+    local place = parameter["in"]
+    if place == "query" and not parameter.required then
+      place = "optional"
+    end
+    table.insert(by_place[place], parameter)
+  end
+  local path = (endpoint.basePath or "") .. endpoint.path
+  for _, parameter in ipairs(by_place.path) do
+    path = path:gsub("{%*?" .. vim.pesc(parameter.name) .. "}", (encode(parameter.example):gsub("%%", "%%%%")))
+  end
+  local lines = { "### " .. endpoint.handler }
+  if #by_place.optional > 0 then
+    table.insert(lines, "# optional: " .. pairs_of(by_place.optional))
+  end
+  local query = #by_place.query > 0 and "?" .. pairs_of(by_place.query) or ""
+  local method = endpoint.methods[1] or (endpoint.body and "POST" or "GET")
+  table.insert(lines, ("%s {{host}}%s%s"):format(method, path, query))
+  if endpoint.secured and endpoint.secured ~= vim.NIL then
+    table.insert(lines, "Authorization: Bearer {{token}}")
+  end
+  for _, parameter in ipairs(by_place.header) do
+    table.insert(lines, parameter.name .. ": " .. tostring(parameter.example))
+  end
+  if #by_place.cookie > 0 then
+    table.insert(lines, "Cookie: " .. pairs_of(by_place.cookie):gsub("&", "; "))
+  end
+  if #(endpoint.produces or {}) > 0 then
+    table.insert(lines, "Accept: " .. table.concat(endpoint.produces, ", "))
+  end
+  if #by_place.part > 0 then
+    vim.list_extend(lines, { "Content-Type: multipart/form-data; boundary=boundary", "" })
+    for _, parameter in ipairs(vim.list_extend(by_place.part, by_place.form)) do
+      table.insert(lines, "--boundary")
+      if parameter["in"] == "part" then
+        table.insert(lines, ('Content-Disposition: form-data; name="%s"; filename="file.txt"'):format(parameter.name))
+        vim.list_extend(lines, { "", "< ./file.txt" })
+      else
+        table.insert(lines, ('Content-Disposition: form-data; name="%s"'):format(parameter.name))
+        vim.list_extend(lines, { "", tostring(parameter.example) })
+      end
+    end
+    table.insert(lines, "--boundary--")
+  elseif #by_place.form > 0 then
+    vim.list_extend(lines, { "Content-Type: application/x-www-form-urlencoded", "", pairs_of(by_place.form) })
+  elseif endpoint.body then
+    vim.list_extend(lines, { "Content-Type: " .. (endpoint.body.contentType or "application/json"), "" })
+    local text = endpoint.body.exampleText or vim.json.encode(endpoint.body.example)
+    vim.list_extend(lines, vim.split(text, "\n"))
+  end
+  return lines
+end
+
+-- "http://localhost:8080", of the running application or as configured.
+local function host(root, uri, callback)
+  for _, entry in ipairs(panel.running()) do
+    if entry.root == root and entry.url then
+      return callback((entry.url:match("^%a+://[^/]+")))
+    end
+  end
+  local client = lsp.client(root)
+  client:request("java-analyzer/springEnvironment", { uri = uri, prefix = "server" }, function(_, result)
+    local port, ssl = "8080", false
+    for _, property in ipairs(result and result.properties or {}) do
+      if property.key == "server.port" and tostring(property.value):find("^%d+$") and property.value ~= "0" then
+        port = property.value
+      elseif property.key == "server.ssl.enabled" or property.key == "server.ssl.key-store" then
+        ssl = property.value ~= vim.NIL and property.value ~= "false"
+      end
+    end
+    callback((ssl and "https" or "http") .. "://localhost:" .. port)
+  end)
+end
+
+-- Shows the request of `endpoint`, added to its file unless it is there.
+local function open_request(root, endpoint)
+  host(root, endpoint.location.uri, function(address)
+    local path = root .. "/http/" .. endpoint.handler:match("^[^.]+") .. ".http"
+    vim.cmd("edit " .. vim.fn.fnameescape(path))
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    local title, at = "### " .. endpoint.handler, nil
+    local method = endpoint.methods[1] or ""
+    for i, line in ipairs(lines) do
+      -- the same method may be mapped to several paths
+      if line == title and (lines[i + 1] or ""):find(method, 1, true) then
+        at = i
+      end
+    end
+    if not at then
+      local new = M.request(endpoint)
+      if #lines == 1 and lines[1] == "" then
+        lines = { "@host = " .. address }
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+      end
+      while #lines > 0 and lines[#lines]:find("^%s*$") do
+        table.remove(lines)
+      end
+      at = #lines + 2
+      vim.api.nvim_buf_set_lines(0, #lines, -1, false, vim.list_extend({ "" }, new))
+    end
+    vim.api.nvim_win_set_cursor(0, { at + 1, 0 })
+    vim.notify("<CR> sends this request")
+  end)
+end
+
+--- Search all endpoints; the chosen one is shown.
+function M.list()
+  local root = lsp.project_root()
+  fetch(root, {}, function(endpoints)
+    if #endpoints == 0 then
+      vim.notify("No endpoints found in this project", vim.log.levels.INFO)
+      return
+    end
+    pick(endpoints, "Endpoints", function(endpoint)
+      vim.lsp.util.show_document(endpoint.location, lsp.client(root).offset_encoding, { focus = true })
+    end)
+  end)
+end
+
+--- Opens the request of the handler method at the cursor, or of one picked
+--- from this file or, outside of a controller, from the project.
+function M.open_request()
+  local root, buf = lsp.project_root(), vim.api.nvim_get_current_buf()
+  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local java = vim.bo[buf].filetype == "java"
+  local params = java and { textDocument = vim.lsp.util.make_text_document_params(buf) } or {}
+  fetch(root, params, function(endpoints)
+    if #endpoints == 0 and java then
+      return fetch(root, {}, function(all)
+        if #all == 0 then
+          vim.notify("No endpoints found in this project", vim.log.levels.INFO)
+        else
+          pick(all, "Request for", function(endpoint)
+            open_request(root, endpoint)
+          end)
+        end
+      end)
+    end
+    local here = vim.tbl_filter(function(endpoint)
+      return java and endpoint.range.start.line <= row and row <= endpoint.range["end"].line
+    end, endpoints)
+    if #here == 1 then
+      return open_request(root, here[1])
+    end
+    pick(#here > 0 and here or endpoints, "Request for", function(endpoint)
+      open_request(root, endpoint)
+    end)
+  end)
+end
+
+return M
