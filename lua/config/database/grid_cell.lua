@@ -1,5 +1,7 @@
 -- The floating windows of the result grid: the full value of a cell, a cell
--- being edited, the SQL to confirm before it runs, and the list of keys.
+-- being edited, the statements to confirm before it runs, and the list of keys.
+
+local literal = require("config.database.literal")
 
 local M = {}
 
@@ -29,6 +31,7 @@ local function open(lines, title, footer, min_width)
     footer = " " .. footer .. " ",
   })
   vim.wo[win].wrap = true
+  vim.wo[win].conceallevel = 0 -- else the quotes of JSON are hidden
   local function close()
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
@@ -40,13 +43,17 @@ local function open(lines, title, footer, min_width)
   return buf, close
 end
 
+local function title(column, value)
+  return ("%s: %s"):format(column.name, type(value) == "table" and value.type or column.type)
+end
+
 local OPENING = { ["{"] = "}", ["["] = "]" }
 
---- `text` indented if it is JSON, else nil. Works on the text, as decoding
+--- `text` indented if it is JSON or a Mongo document, else nil. Works on the text, as decoding
 --- would change numbers and the order of keys.
 function M.pretty_json(text)
   local first = text:match("^%s*([{%[])")
-  if not first or not pcall(vim.json.decode, text) then
+  if not first or not literal.parse_all(text) then
     return nil
   end
   local out, depth, at = {}, 0, 1
@@ -98,19 +105,18 @@ function M.show(column, value, syntax)
     footer = ("%d %s%s, q closes"):format(value.size, unit, #text < value.size and ", only the start is shown" or "")
   end
   local json = M.pretty_json(text)
-  local buf = open(vim.split(json or text, "\r?\n"), ("%s: %s"):format(column.name, column.type), footer)
+  local buf = open(vim.split(json or text, "\r?\n"), title(column, value), footer)
   vim.bo[buf].syntax = json and "json" or syntax or ""
   vim.bo[buf].modifiable = false
 end
 
 --- Lets the user edit a value; `on_done(text)` when accepted.
 function M.edit(column, value, on_done)
-  local text = type(value) == "string" and value or ""
+  local text = type(value) == "string" and value or type(value) == "table" and value.text or ""
   local lines = vim.split(text, "\n")
-  local title = ("%s: %s"):format(column.name, column.type)
   local several = #lines > 1
   local footer = (several and "<C-s>" or "<CR>") .. " accepts, <Esc> <Esc> cancels"
-  local buf, close = open(lines, title, footer, 50)
+  local buf, close = open(lines, title(column, value), footer, 50)
   local function accept()
     local result = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
     vim.cmd.stopinsert()
@@ -123,11 +129,11 @@ function M.edit(column, value, on_done)
   vim.cmd("startinsert!")
 end
 
---- Shows the SQL that is about to run; `on_yes()` when confirmed.
-function M.confirm(statements, title, on_yes)
+--- Shows the statements that are about to run; `on_yes()` when confirmed.
+function M.confirm(statements, heading, on_yes, syntax)
   local lines = vim.split(table.concat(statements, "\n"), "\n")
-  local buf, close = open(lines, title, "<CR> runs it, q cancels")
-  vim.bo[buf].syntax = "sql"
+  local buf, close = open(lines, heading, "<CR> runs it, q cancels")
+  vim.bo[buf].syntax = syntax == "mongodb" and "javascript" or syntax or ""
   vim.bo[buf].modifiable = false
   vim.keymap.set("n", "<CR>", function()
     close()

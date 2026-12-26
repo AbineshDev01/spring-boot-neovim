@@ -5,15 +5,17 @@
 -- context: { root, sources, hint, active = source name, connections = by name,
 --            passwords = by name, for this session only, ask = by name, whether to
 --            ask for a password none is configured for }
--- connection: { name, source, client, model (see schema.lua), read_only,
+-- connection: { name, source, type (see types.lua), client, model (see schema.lua
+--               and tree_nodes.lua), read_only,
 --               manual = commits by hand, begun = after a typed BEGIN,
 --               dirty = has uncommitted changes }
 
 local client = require("config.database.client")
+local connecting = require("config.database.connecting")
 local lsp = require("config.spring_run.lsp")
 local schema = require("config.database.schema")
 local sources = require("config.database.sources")
-local sql = require("config.database.sql")
+local types = require("config.database.types")
 
 local M = {}
 
@@ -77,7 +79,7 @@ function M.activate(ctx, name)
   if ctx.active ~= name then
     ctx.active = name
     local connection = M.connection(ctx)
-    if connection and connection.loaded then
+    if connection and connection.loaded and connection.type.sql then
       schema.write(ctx.root, name, connection.model)
     end
     M.changed()
@@ -94,17 +96,16 @@ end
 
 --- Loads the structure again, and writes schema.sql when it is complete.
 function M.refresh_schema(ctx, connection)
-  local old = connection.model
-  local model = { dialect = old.dialect, quote = old.quote, folding = old.folding, schemas = {} }
+  local model = vim.tbl_extend("force", connection.model, { schemas = {}, nodes = {} })
   connection.generation = (connection.generation or 0) + 1
   local generation = connection.generation
-  schema.load(connection.client, model, function()
+  connection.type.load(connection, model, function()
     return connection.generation == generation and not connection.client.gone
   end, function(loaded, done)
     -- keep the old one on display until there is something to see
     connection.model = loaded
     connection.loaded = done
-    if done and ctx.active == connection.name then
+    if done and ctx.active == connection.name and connection.type.sql then
       schema.write(ctx.root, connection.name, loaded)
     end
     M.changed()
@@ -127,60 +128,21 @@ end
 
 -- -- Connecting ------------------------------------------------------------
 
--- Fills in the placeholders of a source and asks for what is missing. Returns
--- the connect options, or nil and why not ("" when the user cancelled).
-local function connect_options(ctx, source)
-  if source.unlinked then
-    return nil, ("%s: %s is not in the project's configuration"):format(source.name, source.link.prefix)
-  elseif not source.url then
-    return nil, source.name .. " has no url yet, e in the database window edits it"
-  end
-  for _, field in ipairs({ "url", "user" }) do
-    if source.missing[field] then
-      local text = "%s: %s is not set (used in its %s). e in the database window asks for it"
-      return nil, text:format(source.name, source.missing[field], field)
-    end
-  end
-  local options = { cwd = source.cwd, driver = source.driver, url = source.url, user = source.user }
-  if sources.in_memory(options.url) then
-    return nil,
-      ("%s is an in-memory database: it only exists inside the running application, and connecting from here "):format(
-        source.name
-      ) .. "would show a new, empty one. Use a file (jdbc:h2:file:./data/app) or H2's TCP server to look into it."
-  end
-  local file = sources.missing_file(options.url, source.cwd)
-  if file and vim.fn.confirm(file .. " does not exist. Create an empty database?", "&Create\n&Cancel", 2) ~= 1 then
-    return nil, ""
-  end
-  options.password = source.password
-  if source.ask_password or ctx.ask[source.name] or source.missing.password then
-    options.password = ctx.passwords[source.name]
-    if not options.password then
-      local prompt = ("Password of %s for %s: "):format(options.user or "?", source.name)
-      local typed = vim.fn.inputsecret({ prompt = prompt, cancelreturn = vim.NIL })
-      if typed == vim.NIL then
-        return nil, ""
-      end
-      options.password = typed
-    end
-    ctx.passwords[source.name] = options.password
-  end
-  options.read_only = source.read_only or sources.is_production(source)
-  return options
-end
-
 local function opened(ctx, source, options, db, result)
   local connection = {
     name = source.name,
     source = source,
+    type = types.of(options.url),
     client = db,
     waiting = {}, -- for the structure
     read_only = options.read_only,
     model = {
-      dialect = sql.dialect(options.url),
+      dialect = require("config.database.sql").dialect(options.url),
       quote = result.quote ~= "" and result.quote or '"',
       folding = result.folding,
+      current = result.current,
       schemas = {},
+      nodes = {},
     },
   }
   ctx.connections[source.name] = connection
@@ -191,26 +153,11 @@ local function opened(ctx, source, options, db, result)
   return connection
 end
 
-local function connect_error(source, options, message)
-  for _, secret in ipairs({ options.password or "", options.url }) do
-    if secret ~= "" then
-      message = message:gsub(vim.pesc(secret), function()
-        return secret == options.url and sources.shown_url(secret) or "***"
-      end)
-    end
-  end
-  message = message:gsub("; SQL statement:.*$", "")
-  if message:find("already in use", 1, true) then
-    message = message .. "\nThe application has the file open. Adding ;AUTO_SERVER=TRUE to its url lets both in."
-  end
-  return ("Cannot connect to %s: %s"):format(source.name, message)
-end
-
 -- Starts a client for `source` with the driver of the project.
 local function open_client(ctx, source, options, on_done)
   local function start(info)
     options.info = info
-    client.connect(ctx.root, options, on_done)
+    types.of(options.url).connect(ctx.root, options, on_done)
   end
   local any = source.uri and source or vim.iter(ctx.sources):find(function(other)
     return other.uri
@@ -225,7 +172,7 @@ end
 --- Tries whether `source` can be connected to. `callback(ok, message)`; no
 --- callback when the user cancelled.
 function M.test(ctx, source, callback)
-  local options, problem = connect_options(ctx, source)
+  local options, problem = connecting.options(ctx, source)
   if not options then
     if problem ~= "" then
       callback(false, problem)
@@ -242,7 +189,7 @@ function M.test(ctx, source, callback)
       db:close()
     else
       ctx.passwords[source.name] = nil
-      callback(false, connect_error(source, options, result))
+      callback(false, connecting.error(source, options, result))
     end
   end)
 end
@@ -275,7 +222,7 @@ function M.connect(ctx, name, callback)
       finish(nil, "There is no data source called " .. name .. " anymore")
       return
     end
-    local options, problem = connect_options(ctx, source)
+    local options, problem = connecting.options(ctx, source)
     if not options then
       finish(nil, problem)
       return
@@ -291,8 +238,8 @@ function M.connect(ctx, name, callback)
         return
       end
       ctx.passwords[name] = nil -- it may have been the wrong one
-      local message = connect_error(source, options, result)
-      if options.user and not options.password then
+      local message = connecting.error(source, options, result)
+      if not options.password and (options.user or message:find("NOAUTH", 1, true)) then
         ctx.ask[name] = true -- the application may get it from somewhere we do not see
         message = message .. "\nIt was tried without a password; connecting again asks for one."
       end
@@ -302,22 +249,29 @@ function M.connect(ctx, name, callback)
 end
 
 --- Makes sure a data source is active: asks which one if none is yet and there
---- are several. `callback(name)`.
-function M.pick_source(ctx, callback)
+--- are several. `callback(name)`. `wanted`: only one of this type will do.
+function M.pick_source(ctx, callback, wanted)
+  local function fits(source)
+    return not wanted or types.of(source and source.url) == wanted
+  end
   local function use(name)
     M.activate(ctx, name)
     callback(name)
   end
-  if ctx.active then
+  if ctx.active and fits(M.find_source(ctx, ctx.active)) then
     callback(ctx.active)
     return
   end
   M.refresh_sources(ctx, function()
-    local names = vim.tbl_map(function(source)
-      return source.name
-    end, ctx.sources)
+    local names = {}
+    for _, source in ipairs(ctx.sources) do
+      if fits(source) then
+        table.insert(names, source.name)
+      end
+    end
     if #names == 0 then
-      vim.notify("No data source here. a in :Database adds one. " .. (ctx.hint or ""), vim.log.levels.WARN)
+      local what = wanted and wanted.label .. " " or ""
+      vim.notify(("No %sdata source here. a in :Database adds one. %s"):format(what, ctx.hint or ""), vim.log.levels.WARN)
     elseif #names == 1 then
       use(names[1])
     else
@@ -331,10 +285,10 @@ function M.pick_source(ctx, callback)
 end
 
 --- The connection of the active data source, connecting it if necessary.
-function M.with_connection(ctx, callback)
+function M.with_connection(ctx, callback, wanted)
   M.pick_source(ctx, function(name)
     M.connect(ctx, name, callback)
-  end)
+  end, wanted)
 end
 
 -- -- Transactions ----------------------------------------------------------
@@ -445,7 +399,7 @@ end
 function M.allowed(connection, statements)
   local dangers = {}
   for _, statement in ipairs(statements) do
-    local class = sql.classify(statement)
+    local class = connection.type.classify(statement)
     if connection.read_only and not class.reads then
       local text = "%s is read-only, not run: %s\nR in the database window allows changes for this session"
       vim.notify(text:format(connection.name, statement.text:sub(1, 200)), vim.log.levels.ERROR)
@@ -463,7 +417,7 @@ end
 
 --- Keeps track of the transaction after `statement` succeeded.
 function M.ran(connection, statement)
-  local class = sql.classify(statement)
+  local class = connection.type.classify(statement)
   if class.first == "begin" or class.first == "start" then
     connection.begun = not connection.manual
   elseif class.first == "commit" or class.first == "end" or statement.text:lower():find("^rollback%s*%a*$") then

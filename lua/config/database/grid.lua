@@ -3,13 +3,14 @@
 --
 -- tab: { connection, title, statement (see sql.lua), arguments, reads, table,
 --        where, sort = { column, descending }, offset, running = request id,
---        started, result = { columns, rows, more, count, ms, error }, changes }
+--        started, result = { columns, rows, more, count, ms, error,
+--        plain = lines of text }, changes }
+--
+-- What differs between databases is up to connection.type, see types.lua.
 
 local edit = require("config.database.grid_edit")
 local grid_view = require("config.database.grid_view")
 local output = require("config.spring_run.test_output")
-local schema = require("config.database.schema")
-local sql = require("config.database.sql")
 
 local M = {}
 
@@ -94,10 +95,11 @@ local function draw(keep)
   local _, _, column = M.under_cursor()
   local result = current.result
   current.header, current.cells = nil, nil
-  if result and result.columns and #result.columns == 1 and sql.classify(current.statement).first == "explain" then
+  local plain = result and (result.plain or current.connection.type.classify(current.statement).first == "explain")
+  if plain and result.columns and #result.columns == 1 then
     local plan = {}
     for _, row in ipairs(result.rows) do
-      vim.list_extend(plan, vim.split(tostring(row[1]), "\n"))
+      vim.list_extend(plan, vim.split(type(row[1]) == "table" and row[1].text or tostring(row[1]), "\n"))
     end
     grid_view.set_lines(ui.buf, plan)
   elseif result and result.columns then
@@ -258,7 +260,7 @@ function M.run(connection, items, on_result)
       statement = statement,
       sql = item.sql,
       arguments = item.arguments,
-      reads = sql.classify(statement).reads,
+      reads = connection.type.classify(statement).reads,
       offset = 0,
     }
   end
@@ -281,43 +283,27 @@ function M.run(connection, items, on_result)
   step(1)
 end
 
--- The statement of a table view, with its filter and order.
-local function table_statement(tab)
-  local model = tab.connection.model
-  local parts = { "select * from " .. schema.table_name(model, tab.table) }
-  if tab.where then
-    table.insert(parts, "where (" .. tab.where .. "\n)")
-  end
-  if tab.sort then
-    local direction = tab.sort.descending and " desc" or ""
-    table.insert(parts, "order by " .. schema.quote(model, tab.sort.name) .. direction)
-  elseif tab.table.primary then
-    -- pages need some order
-    local keys = vim.tbl_map(function(name)
-      return schema.quote(model, name)
-    end, tab.table.primary.columns)
-    table.insert(parts, "order by " .. table.concat(keys, ", "))
-  end
-  return table.concat(parts, " ")
-end
-
 -- Runs a table view again; false when its filter is no filter.
 local function reload(tab)
   if tab.table then
-    local statements = sql.statements(table_statement(tab), tab.connection.model.dialect)
-    if #statements ~= 1 or not sql.classify(statements[1]).reads then
-      vim.notify("Not a condition: " .. tab.where, vim.log.levels.ERROR)
+    local statement, problem = tab.connection.type.view(tab)
+    if not statement then
+      vim.notify(problem, vim.log.levels.ERROR)
       return false
     end
-    tab.statement = statements[1]
+    tab.statement = statement
+    tab.sort = not tab.connection.type.sorts_rows and tab.sort or nil
   end
   run(tab)
   return true
 end
 
---- Shows the data of a table or view.
+--- Shows the data of a table, view, collection, index or key.
 function M.open_table(connection, tbl)
-  local function show()
+  connection.type.prepare(connection, tbl, function(err)
+    if err then
+      vim.notify(err, vim.log.levels.WARN)
+    end
     if not may_replace() then
       return
     end
@@ -325,16 +311,6 @@ function M.open_table(connection, tbl)
     tabs = { current }
     M.open(true)
     reload(current)
-  end
-  if tbl.keys_loaded then
-    show()
-    return
-  end
-  schema.load_keys(connection.client, { tbl }, function(err)
-    if err then
-      vim.notify(err, vim.log.levels.WARN)
-    end
-    show()
   end)
 end
 
@@ -386,7 +362,7 @@ local function turn_page(step)
     vim.notify("Only the first " .. PAGE .. " rows: another page would run the statement again")
   elseif may_drop(tab) then
     tab.offset = math.max(0, tab.offset + step * PAGE)
-    tab.sort = tab.table and tab.sort or nil
+    tab.sort = not grid_view.sorts_rows(tab) and tab.sort or nil
     run(tab)
   end
 end

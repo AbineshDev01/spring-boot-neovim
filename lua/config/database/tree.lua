@@ -1,5 +1,5 @@
--- The database window on the left: data sources > schemas > tables and views >
--- columns, keys and indexes.
+-- The database window on the left: data sources, and below them what the type of
+-- each lists: see tree_tables.lua and tree_nodes.lua.
 
 local cells = require("config.database.grid_cell")
 local database = require("config.database")
@@ -18,6 +18,7 @@ local ICONS = {
   column = { "\u{f111}", "TestConsoleMuted" },
   primary = { "\u{f084}", "DiagnosticWarn" },
   foreign = { "\u{f0c1}", "TestConsolePassed" },
+  key = { "\u{f084}", "TestConsoleButton" },
   index = { "\u{f0e7}", "TestConsoleMuted" },
 }
 
@@ -31,74 +32,7 @@ end
 -- -- Rows ------------------------------------------------------------------
 --
 -- { kind, icon, text, detail, warning, depth, key = of an expandable node, bold,
---   name = what y copies, source, schema, table }
-
-local function table_rows(add, base, tbl)
-  for _, column in ipairs(tbl.columns) do
-    add(vim.tbl_extend("force", base, {
-      kind = "column",
-      icon = column.primary and "primary" or column.foreign and "foreign" or "column",
-      text = column.name,
-      name = column.name,
-      detail = column.type .. (column.not_null and "" or "?"),
-    }))
-  end
-  local function key(icon, text, name)
-    add(vim.tbl_extend("force", base, { kind = "key", icon = icon, text = text, name = name }))
-  end
-  local function list(names)
-    return "(" .. table.concat(names, ", ") .. ")"
-  end
-  if tbl.primary then
-    key("primary", "primary key " .. list(tbl.primary.columns), tbl.primary.name)
-  end
-  for _, foreign in ipairs(tbl.foreign) do
-    key("foreign", ("%s → %s%s"):format(list(foreign.columns), foreign.table, list(foreign.references)), foreign.name)
-  end
-  for _, index in ipairs(tbl.indexes) do
-    key("index", index.name .. " " .. list(index.columns) .. (index.unique and " unique" or ""), index.name)
-  end
-  if not tbl.keys_loaded then
-    add(vim.tbl_extend("force", base, { kind = "hint", detail = "loading keys…" }))
-  end
-end
-
-local function schema_rows(add, source, model)
-  local filter = ui.filter and ui.filter:lower()
-  for _, item in ipairs(model.schemas) do
-    local key = source.name .. "\n" .. item.name
-    local base = { source = source, schema = item }
-    add(vim.tbl_extend("error", base, {
-      kind = "schema",
-      icon = "schema",
-      text = item.name,
-      name = item.name,
-      depth = 1,
-      key = key,
-      bold = item.name == model.current,
-      detail = item.tables and #item.tables .. "" or nil,
-    }))
-    for _, tbl in ipairs((ui.open[key] or filter) and item.tables or {}) do
-      if not filter or tbl.name:lower():find(filter, 1, true) then
-        local table_key = key .. "\n" .. tbl.name
-        base.table = tbl
-        add(vim.tbl_extend("error", base, {
-          kind = "table",
-          icon = tbl.kind,
-          text = tbl.name,
-          name = tbl.name,
-          depth = 2,
-          key = table_key,
-        }))
-        if ui.open[table_key] then
-          base.depth = 3
-          table_rows(add, base, tbl)
-          base.depth = nil
-        end
-      end
-    end
-  end
-end
+--   name = what y copies, source, schema, table, more = loads the next page }
 
 local function build_rows()
   local ctx, rows = ui.ctx, {}
@@ -151,7 +85,7 @@ local function build_rows()
       ui.open[source.name .. "\n" .. connection.model.current] = true
     end
     if connection and ui.open[source.name] then
-      schema_rows(add, source, connection.model)
+      connection.type.rows(add, source, connection, ui)
     end
   end
   if #ctx.sources == 0 then
@@ -234,7 +168,7 @@ local function connected(row, callback)
 end
 
 local function with_keys(connection, tbl)
-  if not tbl.keys_loaded then
+  if connection.type.sql and not tbl.keys_loaded then
     schema.load_keys(connection.client, { tbl }, function(err)
       if err then
         vim.notify(err, vim.log.levels.WARN)
@@ -282,6 +216,8 @@ local function enter(row)
     connected(row, function(connection)
       require("config.database.grid").open_table(connection, row.table)
     end)
+  elseif row.more then
+    row.more()
   elseif row.key then
     expand(row)
   end
@@ -339,6 +275,10 @@ end
 
 local function show_ddl(row)
   connected(row, function(connection)
+    if not connection.type.sql then
+      vim.notify("Only SQL tables have a DDL")
+      return
+    end
     local function show()
       local text = schema.ddl(connection.model, row.table, true)
       if row.table.kind == "view" then
@@ -355,9 +295,14 @@ local function show_ddl(row)
 end
 
 local function filter()
-  vim.ui.input({ prompt = "Tables containing (empty: all): ", default = ui.filter }, function(text)
+  vim.ui.input({ prompt = "Names containing (empty: all): ", default = ui.filter }, function(text)
     if text then
       ui.filter = text ~= "" and text or nil
+      for _, connection in pairs(ui.ctx.connections) do
+        if connection.type.set_filter then -- the server looks for the names
+          connection.type.set_filter(connection)
+        end
+      end
       M.refresh()
     end
   end)
@@ -383,7 +328,7 @@ local function use_schema(row)
 end
 
 local KEYS = {
-  { "<CR>", on("source", enter), "Connect, expand, or open the table's data" },
+  { "<CR>", on("source", enter), "Connect, expand, or open the data" },
   {
     "l",
     on("key", function(row)
@@ -404,7 +349,7 @@ local KEYS = {
     function()
       open_console(row_at_cursor())
     end,
-    "SQL console",
+    "Console",
   },
   {
     "r",
@@ -425,8 +370,8 @@ local KEYS = {
   },
   { "y", on("name", copy_name), "Copy the name" },
   { "D", on("table", show_ddl), "Show the DDL" },
-  { "s", on("schema", use_schema), "Make this the current schema" },
-  { "/", filter, "Filter tables" },
+  { "s", on("schema", use_schema), "Make this the current schema or database" },
+  { "/", filter, "Filter names" },
   { "t", on_connection("toggle_auto_commit"), "Auto-commit on / off" },
   { "C", on_connection("end_transaction", "commit"), "Commit" },
   { "U", on_connection("end_transaction", "rollback"), "Roll back" },

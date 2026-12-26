@@ -1,9 +1,11 @@
--- The blink.cmp source for .sql buffers: tables, columns, schemas, keywords and
+-- The blink.cmp source for consoles (those that are not SQL: completion_nosql.lua)
+-- and .sql buffers: tables, columns, schemas, keywords and
 -- join conditions, from the active connection or the schema last seen.
 
 local database = require("config.database")
 local schema = require("config.database.schema")
 local sql = require("config.database.sql")
+local types = require("config.database.types")
 
 local Source = {}
 Source.__index = Source
@@ -213,14 +215,37 @@ function Source.new()
 end
 
 function Source:get_trigger_characters()
-  return { "." }
+  return types.of_buffer(0).sql and { "." } or { ".", "$", "/", ":" }
+end
+
+-- Items of another type of database, which replace what is typed before the cursor.
+local function complete_other(type, ctx, text, offset, cursor, callback)
+  type.complete(ctx, text, offset, function(items, typed)
+    local line = cursor[1] - 1
+    for _, item in ipairs(items) do
+      item.filterText = item.label
+      item.textEdit = {
+        newText = item.insertText,
+        range = {
+          start = { line = line, character = cursor[2] - #typed },
+          ["end"] = { line = line, character = cursor[2] },
+        },
+      }
+    end
+    callback({ items = items, is_incomplete_forward = true, is_incomplete_backward = true })
+  end)
 end
 
 function Source:get_completions(context, callback)
   local buf = context.bufnr
-  local model = database.model(database.context(buf)) or { schemas = {} }
+  local type = types.of_buffer(buf)
   local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
   local offset = vim.api.nvim_buf_get_offset(buf, context.cursor[1] - 1) + context.cursor[2]
+  if not type.sql then
+    complete_other(type, database.context(buf), text, offset, context.cursor, callback)
+    return
+  end
+  local model = database.model(database.context(buf)) or { schemas = {} }
   callback({
     items = Source.items(model, text, offset),
     is_incomplete_forward = false,

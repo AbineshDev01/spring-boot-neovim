@@ -72,7 +72,8 @@ local function service_groups(result, uri, profile, module)
       end
       local url = own[service.url] or own[service.url .. "[0]"]
       if url then
-        url = { raw = vim.split(url.raw, ",%s*")[1], place = url.place }
+        -- several Elasticsearch nodes: any will do; MongoDB lists its hosts inside one url
+        url = { raw = service.scheme == "http" and vim.split(url.raw, ",%s*")[1] or url.raw, place = url.place }
         url.raw = (url.raw:find("://") or url.raw:find("^%${")) and url.raw or service.scheme .. "://" .. url.raw
       elseif own.host or own.port or own.database then
         local ssl = own["ssl.enabled"] or own.ssl

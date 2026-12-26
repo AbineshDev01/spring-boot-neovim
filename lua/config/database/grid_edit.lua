@@ -1,7 +1,8 @@
 -- Pending changes to the rows of a table view, and the SQL that submits them.
 --
 -- tab.changes: { cells = { [row] = { [column] = value } }, deleted = { [row] =
--- true }, added = { { [column] = value } } }. A value is a string or vim.NIL.
+-- true }, added = { { [column] = value } } }. A value is a string, vim.NIL or, if
+-- not SQL, a typed cell (see types.lua).
 -- Added rows are numbered after the ones of the result; in them a column
 -- without a value gets the database's default.
 
@@ -14,14 +15,15 @@ local function changes(tab)
   return tab.changes
 end
 
---- Why the rows of `tab` cannot be edited; nil if they can.
-function M.refusal(tab)
+--- Why the rows of `tab` cannot be edited, or the cell at `row`, `column`; nil if
+--- they can.
+function M.refusal(tab, row, column)
   if not tab.table then
     return "Only the data of a table can be edited: open one with <CR> in the database window"
-  elseif tab.table.kind == "view" then
-    return tab.table.name .. " is a view"
-  elseif not tab.table.primary then
-    return tab.table.name .. " has no primary key to find a row by"
+  end
+  local refusal = tab.connection.type.refusal(tab, row, column)
+  if refusal then
+    return refusal
   elseif tab.connection.read_only then
     return tab.connection.name .. " is read-only (R in the database window changes that)"
   elseif not (tab.result and tab.result.columns) or tab.running then

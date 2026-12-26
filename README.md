@@ -87,9 +87,9 @@ Run configurations are stored in the project's `.java-analyzer/` folder, which i
 | Key | What it does |
 | --- | --- |
 | `<leader>D` | database window: data sources, schemas, tables, columns, keys. `?` lists its keys |
-| `<leader>Dc` | SQL console with completion; `<CR>` runs the statement, `<C-c>` cancels it, `<leader>De` explains it |
+| `<leader>Dc` | console with completion, for SQL or what the database speaks; `<CR>` runs the statement, `<C-c>` cancels it, `<leader>De` explains it |
 | `<leader>Dr` / `<leader>Dh` | last results / history |
-| `<leader>Dq` / `<leader>Dt` | in Java: run the native `@Query` here / show the data of the `@Entity` here |
+| `<leader>Dq` / `<leader>Dt` | in Java: run the native `@Query` here / show the data of the `@Entity` here; also `MongoRepository` queries, `@Document` and `@RedisHash` |
 
 Data sources come from `spring.datasource.*`, as the active profile and the run configuration
 resolve them; `a` in the window adds others. The connection uses your project's own JDBC driver,
@@ -103,8 +103,23 @@ Passwords are never written to disk. A source whose name, URL or profile looks l
 opens read-only; `R` changes that after asking. On SQL Server and Oracle this rests on
 recognizing statements that write, so use an account without write access there.
 
-Tested with PostgreSQL 16, MySQL 8.4, H2 and SQLite. MariaDB, SQL Server and Oracle are supported
-but untested.
+**MongoDB, Redis/Valkey and Elasticsearch/OpenSearch** open in the same window, from
+`spring.data.mongodb.*`, `spring.data.redis.*` and `spring.elasticsearch.*` or added with `a`:
+
+| | Console | Data |
+| --- | --- | --- |
+| MongoDB | shell syntax: `db.users.find({age: {$gt: 3}}).limit(10)` | documents, editable by `_id`; `f` takes a filter like `{age: 3}` |
+| Redis | a command per line, quoted as in `redis-cli` | keys by prefix; values, fields and expiry are editable; `f` takes a pattern |
+| Elasticsearch | `GET /books/_search` with a JSON body below | documents, read-only; `f` takes `pages:>100` or a query |
+
+`W` shows the exact commands here too, and writes all of them or none. Commands that empty or drop
+something ask first. MongoDB needs its Java driver in the project or in `~/.m2`; Elasticsearch needs
+`curl` (`CURL_CA_BUNDLE` for a private certificate authority). Not supported: Redis Cluster,
+Sentinel and `SUBSCRIBE`.
+
+Tested with PostgreSQL 16, MySQL 8.4, H2, SQLite, CockroachDB 25.2, ClickHouse 26.8, MongoDB 8.0,
+Valkey 9.2 and Elasticsearch 9.6. MariaDB, SQL Server, Oracle, DB2 and OpenSearch are supported but
+untested. Any other database works if the project has its JDBC driver.
 
 ### Configuration of the running application
 
